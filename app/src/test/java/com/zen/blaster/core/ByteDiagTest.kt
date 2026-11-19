@@ -182,6 +182,7 @@ class FingerprintTest {
     }
 
     @Test fun armoredGroupGetsLightFingerprintAndFragment() {
+        XrayEngine.antiMl = false   // механика нарезки; маскировка от ИИ — в AntiMlRoutingTest
         val raw = """{"outbounds":[{"tag":"p1","protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4","port":443,"users":[{"id":"u"}]}]},
             "streamSettings":{"network":"tcp","security":"reality","realitySettings":{"fingerprint":"chrome","publicKey":"k","serverName":"a.ru"}}},
             {"tag":"p2","protocol":"vless","settings":{"vnext":[{"address":"5.6.7.8","port":443,"users":[{"id":"u"}]}]},

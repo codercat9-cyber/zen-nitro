@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ZenBlaster"
 include(":app")
+include(":trap")   // «Охотник»: отдельное приложение-монитор ТСПУ (com.zen.trap)

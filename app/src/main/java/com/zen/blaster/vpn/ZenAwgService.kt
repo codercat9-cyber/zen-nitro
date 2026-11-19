@@ -160,6 +160,8 @@ open class ZenAwgService : VpnService() {
             // Раздельное туннелирование.
             for (pkg in p.includeApps) try { b.addAllowedApplication(pkg) } catch (_: Exception) {}
             for (pkg in p.excludeApps) try { b.addDisallowedApplication(pkg) } catch (_: Exception) {}
+            if (p.includeApps.isEmpty())
+                try { b.addDisallowedApplication(com.zen.blaster.core.ConfigBuilder.TRAP_PKG) } catch (_: Exception) {}
 
             val pfd = b.establish() ?: run { fail("нет разрешения VPN"); return }
             tunFd = pfd

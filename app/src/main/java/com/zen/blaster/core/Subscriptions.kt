@@ -49,6 +49,7 @@ object Subscriptions {
         stubs.clear()
         val nodes = mutableListOf<Node>()
         info = ""
+        quotas.clear()
         renamed.clear()
         val used = subs.map { it.name }.toMutableSet()
         for (s in subs) {
@@ -298,6 +299,7 @@ object Subscriptions {
             if (info.isEmpty()) userInfo(r.header("subscription-userinfo"), r.header("profile-title"))
                 ?.let { info = it }
             titleOf(r.header("profile-title")).takeIf { it.isNotEmpty() }?.let { titles[url] = it }
+            Quotas.parse(r.header("subscription-userinfo"))?.let { quotas[url] = it }
             r.code to (r.body?.string() ?: "")
         }
     } catch (e: Exception) { null }
@@ -348,6 +350,8 @@ object Subscriptions {
     // «upload=0; download=20143; total=5368709120; expire=1797890054» →
     // «0,0 из 5,0 ГБ · до 23.12.2026». Пусто — панель ничего не сказала.
     @Volatile var info: String = ""
+    // Счётчики лимитов по адресу подписки за эту загрузку (см. Quotas).
+    val quotas = java.util.concurrent.ConcurrentHashMap<String, Quotas.Quota>()
     private fun userInfo(raw: String?, title: String?): String? {
         val parts = raw?.split(';')?.mapNotNull {
             val kv = it.trim().split('='); if (kv.size == 2) kv[0].trim() to kv[1].trim() else null

@@ -48,6 +48,7 @@ class WhitelistNodeTest {
 
     @Test fun noFragmentForWhitelistNodes() {
         XrayEngine.fragOn = true
+        XrayEngine.antiMl = false   // без маскировки обычная Reality режется — проверяем именно БС
         assertEquals(XrayEngine.FRAG_TAG, dialer(reality("обычная", "www.microsoft.com")))
         assertEquals("", dialer(reality("🇫🇷 Белые списки #1", "x5media.ru")))
         assertEquals("", dialer(reality("какая-то", "cloud.mail.ru")))

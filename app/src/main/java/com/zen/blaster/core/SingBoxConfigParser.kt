@@ -64,17 +64,9 @@ object SingBoxConfigParser {
     fun dnsFrom(body: String): String? = try {
         val servers = JSONObject(body.trimStart())
             .optJSONObject("dns")?.optJSONArray("servers")
-        var found: String? = null
-        if (servers != null) for (i in 0 until servers.length()) {
-            val one = servers.opt(i)
-            val addr = when (one) {
-                is String -> one
-                is JSONObject -> one.optString("address")
-                else -> ""
-            }
-            if (addr.startsWith("https://")) { found = addr; break }
-        }
-        found
+        val all = mutableListOf<String>()
+        if (servers != null) for (i in 0 until servers.length()) all += XrayConfigParser.dnsAddr(servers.opt(i))
+        XrayConfigParser.bestDns(all)
     } catch (_: Throwable) { null }
 
     private fun nodeFrom(o: JSONObject): Node? {
