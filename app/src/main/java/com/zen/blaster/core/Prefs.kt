@@ -114,7 +114,75 @@ class Prefs(context: Context) {
         XrayEngine.muxOn = muxOn
         XrayEngine.fragOn = fragOn
         XrayEngine.allowHeavy = tlsFpChoice in setOf("chrome", "firefox")
+        ConfigBuilder.antiMl = antiMl
+        XrayEngine.antiMl = antiMl
+        ConfigBuilder.adBlock = adBlock
+        ConfigBuilder.userBlock = lines(routeBlock)
+        ConfigBuilder.userProxy = lines(routeProxy)
+        ConfigBuilder.userDirect = lines(routeDirect)
+        XrayEngine.memLimitMb = memLimitMb
+        XrayEngine.gogc = MemTune.gogc(gcMode)
     }
+
+    private fun lines(s: String) = s.lines().map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }
+
+    // МАСКИРОВКА ОТ ИИ-ФИЛЬТРА (ноябрь 2026: РКН добавил в ТСПУ машинное
+    // обучение). Классификатор смотрит не на содержимое, а на ПОВЕДЕНИЕ
+    // потока: ровный ритм, необычная нарезка, постоянный темп. Включено —
+    // убираем то, чем мы сами отличаемся от браузера (см. КАРТА-КОДА, 3.9.0).
+    var antiMl: Boolean
+        get() = sp.getBoolean("antiMl", true)
+        set(v) = sp.edit().putBoolean("antiMl", v).apply()
+
+    // МАРШРУТИЗАЦИЯ: свои списки — по строке на домен или адрес/подсеть,
+    // после # — комментарий. Порядок правил: блок → через туннель → напрямую.
+    var adBlock: Boolean
+        get() = sp.getBoolean("adBlock", true)
+        set(v) = sp.edit().putBoolean("adBlock", v).apply()
+    var routeDirect: String
+        get() = sp.getString("routeDirect", "") ?: ""
+        set(v) = sp.edit().putString("routeDirect", v).apply()
+    var routeProxy: String
+        get() = sp.getString("routeProxy", "") ?: ""
+        set(v) = sp.edit().putString("routeProxy", v).apply()
+    var routeBlock: String
+        get() = sp.getString("routeBlock", "") ?: ""
+        set(v) = sp.edit().putString("routeBlock", v).apply()
+
+    // ПОДБОРЩИК (AutoTune): режим off / advise / auto, его счёт по контекстам и
+    // текущий сеанс (контекст, сочетание, выбрано ли подборщиком).
+    var autoTune: String
+        get() = sp.getString("autoTune", "auto") ?: "auto"
+        set(v) = sp.edit().putString("autoTune", v).apply()
+    var tuneStats: String
+        get() = sp.getString("tuneStats", "{}") ?: "{}"
+        set(v) = sp.edit().putString("tuneStats", v).apply()
+    var tuneMisses: Int
+        get() = sp.getInt("tuneMisses", 0)
+        set(v) = sp.edit().putInt("tuneMisses", v).apply()
+    var tuneCtx: String
+        get() = sp.getString("tuneCtx", "") ?: ""
+        set(v) = sp.edit().putString("tuneCtx", v).apply()
+    var tuneArm: String
+        get() = sp.getString("tuneArm", "") ?: ""
+        set(v) = sp.edit().putString("tuneArm", v).apply()
+    var tuneByTuner: Boolean
+        get() = sp.getBoolean("tuneByTuner", false)
+        set(v) = sp.edit().putBoolean("tuneByTuner", v).apply()
+
+    // Лимиты подписок (Quotas): {адрес: [потрачено, всего, конец, когда узнали]}.
+    var subQuotas: String
+        get() = sp.getString("subQuotas", "{}") ?: "{}"
+        set(v) = sp.edit().putString("subQuotas", v).apply()
+
+    // ПАМЯТЬ ЯДЕР (как «Память» у INCY): предел кучи Go в МБ (0 — сам
+    // решает) и как часто собирать мусор: eco / normal / fast.
+    var memLimitMb: Int
+        get() = sp.getInt("memLimitMb", 0)
+        set(v) = sp.edit().putInt("memLimitMb", v).apply()
+    var gcMode: String
+        get() = sp.getString("gcMode", "normal") ?: "normal"
+        set(v) = sp.edit().putString("gcMode", v).apply()
 
     // Держать процессор бодрствующим, пока работает туннель (wakelock).
     // Xiaomi/HyperOS усыпляет фон так, что туннель замирает, — у INCY это

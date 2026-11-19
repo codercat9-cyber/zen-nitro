@@ -45,6 +45,10 @@ object NodeConfig {
         if (!prefs.hyBoost) return 0 to 0
         val want = prefs.hyDownMbps to prefs.hyUpMbps
         if (NetInfo.slowMobile(ctx)) return 0 to 0
+        // Маскировка от ИИ: Brutal держит ровный темп, не отступая на потерях, —
+        // поток с постоянной скоростью сам по себе примета туннеля. BBR дышит
+        // как обычная загрузка.
+        if (prefs.antiMl) return 0 to 0
         val kbps = NetInfo.downKbps(ctx)
         val mobile = NetInfo.snapshot(ctx).mobile
         // Система скорость не знает — на сотовой связи без замера BBR.

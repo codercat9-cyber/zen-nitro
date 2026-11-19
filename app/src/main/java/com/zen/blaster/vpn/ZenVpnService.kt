@@ -49,6 +49,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // Разбор соединений по команде терминала (flow) — то же, что сторож
         // делает сам, когда канал молчит.
         const val ACTION_FLOW = "com.zen.blaster.FLOW"
+        // Перезапуск одного Xray на том же порту — «Освободить память ядра».
+        const val ACTION_XRAY_RESPAWN = "com.zen.blaster.XRAY_RESPAWN"
         const val EXTRA_CONFIG = "config"
         const val EXTRA_DPI = "dpi"            // включать ли ByeDPI
         const val EXTRA_DPI_STRATEGY = "dpiStrategy"
@@ -334,6 +336,15 @@ class ZenVpnService : VpnService(), PlatformInterface {
         com.zen.blaster.core.Blackbox.init(this)
         com.zen.blaster.core.Prefs(this).applyTuning()
         if (intent?.action == ACTION_STOP) { stopVpn(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_XRAY_RESPAWN) {
+            val xc = xrayConfig
+            if (running && xc != null) kotlin.concurrent.thread(name = "zen-xray-respawn", isDaemon = true) {
+                say("🧹 Перезапускаю Xray — освобождаю его память, туннель не трогаю")
+                XrayEngine.respawn(this, xc) { m -> sayCore(m) }
+            } else say("🧹 Xray сейчас не работает — освобождать нечего")
+            if (!running) { stopSelf(); return START_NOT_STICKY }
+            return START_STICKY
+        }
         if (intent?.action == ACTION_FLOW) {
             if (running && statsRunning) kotlin.concurrent.thread(name = "zen-flow", isDaemon = true) {
                 flowDump(null, statsTag, "по команде терминала", live = true)
@@ -590,6 +601,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 lastRefused = refusal.isNotEmpty()
                 com.zen.blaster.core.Blackbox.outcome(false, refusal.ifEmpty {
                     "ядро поднялось, но канал не отвечает (сервер молчит либо ответ режут)" })
+                com.zen.blaster.core.AutoTune.reportSession(com.zen.blaster.core.Prefs(this), false)?.let { say(it) }
                 Stats.stage.value = ""
                 // Туннель уже работал — значит человек подключён и ждёт связи, а
                 // не объяснений. Продолжаем долбиться под капотом; kill switch
@@ -658,6 +670,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             }
             com.zen.blaster.core.Blackbox.outcome(true,
                 if (verifyNote.isEmpty()) "канал проверен" else "канал есть, но $verifyNote")
+            com.zen.blaster.core.AutoTune.reportSession(com.zen.blaster.core.Prefs(this), true)?.let { say(it) }
             startStats(tag)
             updateNotif(null)
         } catch (t: Throwable) {
@@ -839,7 +852,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         reconnects = 0
         // Человек отключился сам — со следующего запуска отсчёт с чистого листа.
         everUp = false
-        held = false; silenceSince = 0L
+        held = false; silenceSince = 0L; netDeadSaid = false
         lastNotifKey = ""
         // Снимаем авто-сброс DNS при смене сети: без туннеля он ни к чему.
         com.zen.blaster.core.DnsCacheManager.stopWatching(this)
@@ -858,6 +871,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // проверок (пинги, проверка линии, обновление) — см. core/Bypass.
     override fun onCreate() {
         super.onCreate()
+        com.zen.blaster.core.MemTune.applyEnv(this)   // до первой загрузки libbox (Go читает env раз)
         com.zen.blaster.core.Bypass.protector = { s -> protect(s) }
         com.zen.blaster.core.Bypass.protectorUdp = { s -> protect(s) }
     }
@@ -1039,6 +1053,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     misses = 0
                     silenceSince = 0L
                     heldAlive()
+                    netBack()
                     // Пинг через туннель вдруг втрое хуже обычного — похоже, сота
                     // сбросила на медленную полосу. Встряхиваем радио (keepmts).
                     val best = Stats.shownPing.value
@@ -1065,6 +1080,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     misses = 0
                     silenceSince = 0L
                     heldAlive()
+                    netBack()
                     clearWaitStage()
                     noNetLogged = false
                 } else if (statsRunning) {
@@ -1165,7 +1181,28 @@ class ZenVpnService : VpnService(), PlatformInterface {
                         // (он заново спросит адрес сервера). Полный переподъём —
                         // не чаще раза в 10 минут и только при живой сети.
                         if (!com.zen.blaster.core.Prefs(this).autoSwitchNode && misses >= 3 &&
+                                System.currentTimeMillis() - missSince >= holdMs && !controlAlive()) {
+                            // СЕТЬ МОЛЧИТ САМА — ТРЯСТИ ТУННЕЛЬ БЕСПОЛЕЗНО.
+                            //
+                            // Журнал 14–19.11: из 43 встрясок большая часть шла,
+                            // когда Tele2 не пускал даже ya.ru (разбор линии — NET,
+                            // канал ~14 Кбит/с, интерфейс прыгал rmnet0→4→1), и
+                            // перезапуск Xray, и переподъём раз в 10 мин там только
+                            // жгли батарею. Ждём сеть; как вернётся — сброс
+                            // соединений (ниже, в ветке удачного замера).
+                            if (!netDeadSaid) {
+                                say("🌐 Сеть сама не отвечает — даже ya.ru и vk.com мимо туннеля молчат. " +
+                                    "Туннель не трогаю, жду сеть")
+                                com.zen.blaster.core.Blackbox.note("🌐 сеть мертва и мимо туннеля — встряску не делаю · " +
+                                    com.zen.blaster.core.NetInfo.line(this))
+                                netDeadSaid = true
+                            }
+                            Stats.stage.value = "Сеть не отвечает — жду"
+                            missSince = System.currentTimeMillis()
+                            silenceSince = 0L       // ждём сеть, а не ноду: к 10-минутному переподъёму не копим
+                        } else if (!com.zen.blaster.core.Prefs(this).autoSwitchNode && misses >= 3 &&
                                 System.currentTimeMillis() - missSince >= holdMs) {
+                            if (netDeadSaid) { netDeadSaid = false; say("🌐 Сеть мимо туннеля снова отвечает") }
                             val silent = (System.currentTimeMillis() - missSince) / 1000
                             softRecover("канал молчит $silent с при живой сети")
                             missSince = System.currentTimeMillis()
@@ -1399,11 +1436,33 @@ class ZenVpnService : VpnService(), PlatformInterface {
     @Volatile private var silenceSince = 0L
     @Volatile private var lastFullRebuild = 0L
     @Volatile private var held = false
+    @Volatile private var netDeadSaid = false
+
+    // Жива ли сама сеть — мимо туннеля, до разрешённых сайтов (ya.ru, vk.com):
+    // хоть один ответил на TCP за 2,5 с — сеть есть, молчит только туннель.
+    private fun controlAlive(): Boolean {
+        for (h in listOf("ya.ru", "vk.com")) try {
+            val a = com.zen.blaster.core.Bypass.dns.lookup(h).firstOrNull() ?: continue
+            com.zen.blaster.core.Bypass.socket().use { it.connect(java.net.InetSocketAddress(a, 443), 2500) }
+            return true
+        } catch (_: Throwable) {}
+        return false
+    }
+
+    // Сеть вернулась после «не отвечает»: соединения, открытые в провал, висят
+    // мёртвыми — сбрасываем их сразу, чтобы приложения переоткрыли.
+    private fun netBack() {
+        if (!netDeadSaid) return
+        netDeadSaid = false
+        boxService?.resetNetwork()
+        say("🌐 Сеть вернулась — сбросил зависшие соединения ядра")
+    }
     // Выход туннеля, через который считаем трафик (proxy или dpi-socks).
     @Volatile private var statsTag = "proxy"
 
     // Мягкая встряска: туннель и TUN остаются, приложения ничего не теряют.
     private fun softRecover(why: String) {
+        com.zen.blaster.core.AutoTune.reportSession(com.zen.blaster.core.Prefs(this), false)?.let { say(it) }
         boxService?.resetNetwork()
         com.zen.blaster.core.Resolver.forgetAll()
         val xc = xrayConfig
@@ -1460,6 +1519,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // Себя не блокируем: иначе не поднять туннель заново и не сходить
             // за подписками — приложение осталось бы без рук.
             try { b.addDisallowedApplication(packageName) } catch (_: Exception) {}
+            try { b.addDisallowedApplication(com.zen.blaster.core.ConfigBuilder.TRAP_PKG) } catch (_: Exception) {}
             if (prefs.geoRouting) for (p in prefs.splitApps())
                 try { b.addDisallowedApplication(p) } catch (_: Exception) {}
             b.setBlocking(false)

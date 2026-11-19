@@ -34,6 +34,9 @@ object ConfigBuilder {
     // трафик Xray заворачивался обратно в туннель, который от Xray и зависит.
     // Ядро дозванивалось вечно, ноды через Xray выглядели мёртвыми.
     private val SELF_PKG = com.zen.blaster.BuildConfig.APPLICATION_ID
+    // «Охотник» (trap/) меряет сеть оператора как есть — в туннель его не пускаем
+    // никогда. Нет такого приложения — Android пропуск просто не применит.
+    const val TRAP_PKG = "com.zen.trap"
 
     // ---------------------------------------------------------------- БРОНЯ
     // Защита от того, что оператор ВИДИТ факт туннеля и душит абонента (PDP).
@@ -70,6 +73,32 @@ object ConfigBuilder {
     // Тонкая настройка из Prefs.applyTuning(): отказ QUIC на TCP-нодах и стек TUN.
     @Volatile var blockQuic: Boolean = true
     @Volatile var tunStack: String = "auto"
+
+    // Маскировка от ИИ-фильтра, блок рекламы и свои списки маршрутизации —
+    // из Prefs.applyTuning (см. там).
+    @Volatile var antiMl = true
+    @Volatile var adBlock = true
+    @Volatile var userBlock: List<String> = emptyList()
+    @Volatile var userProxy: List<String> = emptyList()
+    @Volatile var userDirect: List<String> = emptyList()
+
+    // Строка списка — домен (по суффиксу) или адрес/подсеть.
+    private val CIDR = Regex("^[0-9a-fA-F:.]+(/[0-9]{1,3})?$")
+    private fun isCidr(s: String) = CIDR.matches(s) && (s.count { it == '.' } == 3 || s.contains(':'))
+    private fun userRule(items: List<String>): JSONObject? {
+        val ips = items.filter { isCidr(it) }
+            .map { if (it.contains('/')) it else if (it.contains(':')) "$it/128" else "$it/32" }
+        val doms = items.filter { !isCidr(it) }.map { it.removePrefix("*.").removePrefix(".").lowercase() }
+        if (ips.isEmpty() && doms.isEmpty()) return null
+        val r = JSONObject()
+        if (doms.isNotEmpty()) r.put("domain_suffix", JSONArray(doms))
+        if (ips.isNotEmpty()) r.put("ip_cidr", JSONArray(ips))
+        return r
+    }
+
+    // Keepalive до сервера: ровно 30/15 с — это метроном, который видно в
+    // потоке. С маскировкой — у каждого подъёма свой ритм, как у браузеров.
+    fun keepAlive(): Pair<Int, Int> = if (antiMl) (25..55).random() to (10..25).random() else 30 to 15
     fun pickFingerprint(): String = deviceFp.ifEmpty { "edge" }
 
     // Последний использованный отпечаток — показываем в UI/логе.
@@ -161,6 +190,11 @@ object ConfigBuilder {
         // Отказ сразу (RST / ICMP unreachable) — и они без паузы идут по IPv4.
         if (ds == "ipv4_only")
             rules.put(JSONObject().put("ip_version", 6).put("action", "reject"))
+        // Свои списки: блок → через туннель → напрямую (как «Блок → Прокси →
+        // Напрямую» у INCY). Через туннель — раньше обхода РУ: человек сказал явно.
+        userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
+        if (useVpn) userRule(userProxy)?.let { rules.put(it.put("outbound", finalTag)) }
+        userRule(userDirect)?.let { rules.put(it.put("outbound", "direct")) }
         // РАНЬШЕ РУ-домены уходили мимо туннеля ВСЕГДА, даже с выключенной
         // гео-маршрутизацией — из-за этого сайты видели настоящий IP и страну.
         // Теперь это делается только по явному согласию (переключатель в
@@ -172,7 +206,7 @@ object ConfigBuilder {
         // Удалённая загрузка на старте вешала ядро: DNS query loopback / context canceled,
         // потому что чтобы скачать через прокси, нужен DNS, а DNS идёт через прокси.
         val ruleSet = JSONArray()
-        if (geoRouting && geoDir != null) {
+        if ((geoRouting || adBlock) && geoDir != null) {
             val have = mutableListOf<String>()
             for (tag in listOf("geosite-ru", "geoip-ru", "geosite-ads")) {
                 val f = java.io.File(geoDir, "$tag.srs")
@@ -182,9 +216,9 @@ object ConfigBuilder {
                     .put("format", "binary").put("path", f.absolutePath))
             }
             val ru = have.filter { it == "geosite-ru" || it == "geoip-ru" }
-            if (ru.isNotEmpty())
+            if (geoRouting && ru.isNotEmpty())
                 rules.put(JSONObject().put("rule_set", JSONArray(ru)).put("outbound", "direct"))
-            if (have.contains("geosite-ads"))
+            if (adBlock && have.contains("geosite-ads"))
                 rules.put(JSONObject().put("rule_set", JSONArray().put("geosite-ads")).put("action", "reject"))
         }
 
@@ -244,8 +278,24 @@ object ConfigBuilder {
         //
         // Видит он при этом ровно то, что и так видно: эти сайты открываются
         // напрямую, без туннеля.
-        if (geoRouting)
-            dnsRules.put(JSONObject().put("domain_suffix", JSONArray(RU)).put("server", "ru-dns"))
+        // Свой «Блокировать» — отбиваем уже на DNS: приложение не ждёт соединения.
+        userRule(userBlock)?.optJSONArray("domain_suffix")?.let {
+            dnsRules.put(JSONObject().put("domain_suffix", it).put("action", "reject")) }
+        // Свой «Через туннель» — и имя спрашиваем через туннель, даже если это .ru:
+        // человек просил, чтобы оператор об этом сайте не знал.
+        if (useVpn) userRule(userProxy)?.optJSONArray("domain_suffix")?.let {
+            dnsRules.put(JSONObject().put("domain_suffix", it).put("server", "remote-dns")) }
+        // Что идёт МИМО туннеля, то и разрешаем мимо него — Яндексом напрямую.
+        // Иначе имя разрешал DNS за туннелем (выход за границей) и отдавал
+        // заграничный узел CDN, а соединение потом шло к нему из России
+        // напрямую — медленно (19.11.2026: userapi.com, mycdn.me у VK).
+        val directDoms = (userRule(userDirect)?.optJSONArray("domain_suffix")?.let { a ->
+            (0 until a.length()).map { a.getString(it) } } ?: emptyList()) +
+            (if (geoRouting) RU else emptyList())
+        if (directDoms.isNotEmpty())
+            dnsRules.put(JSONObject().put("domain_suffix", JSONArray(directDoms.distinct())).put("server", "ru-dns"))
+        if (geoRouting && ruleSet.toString().contains("\"geosite-ru\""))
+            dnsRules.put(JSONObject().put("rule_set", JSONArray().put("geosite-ru")).put("server", "ru-dns"))
 
         val servers = JSONArray()
             .put(SingBoxCompat.dnsServer("remote-dns", mainDns, dnsDetour))
@@ -314,6 +364,7 @@ object ConfigBuilder {
         val exclude = LinkedHashSet<String>()
         if (dpiEnabled || viaXray) exclude.add(SELF_PKG)
         exclude.addAll(bypassApps)
+        exclude.add(TRAP_PKG)
         if (exclude.isNotEmpty()) {
             val arr = JSONArray()
             exclude.forEach { arr.put(it) }
@@ -458,7 +509,7 @@ object ConfigBuilder {
         // TCP-соединение раньше, и оно умирает молча: мессенджер не получает
         // пуш, замер «молчит», туннель рвут. Так держат клиенты вроде INCY.
         if (n.type != "Hysteria2" && n.type != "TUIC")
-            out.put("tcp_keep_alive", "30s").put("tcp_keep_alive_interval", "15s")
+            keepAlive().let { (i, v) -> out.put("tcp_keep_alive", "${i}s").put("tcp_keep_alive_interval", "${v}s") }
         // Цепочка через DPI — только для TCP-протоколов (Hy2/TUIC — QUIC/UDP, им TCP-SOCKS ломает связь).
         // Аварийные ноды через ByeDPI не пускаем НИКОГДА: он корёжит приветствие,
         // которое мы как раз делаем похожим на обычный поход на сайт.

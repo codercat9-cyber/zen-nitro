@@ -18,6 +18,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeveloperBoard
+import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -83,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.zen.blaster.core.ConfigBuilder
 import com.zen.blaster.core.Prefs
+import com.zen.blaster.core.MemTune
 import com.zen.blaster.core.Stats
 import com.zen.blaster.core.Subscriptions
 import com.zen.blaster.core.XrayEngine
@@ -432,6 +435,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        com.zen.blaster.core.MemTune.applyEnv(this)   // до первой загрузки libbox (Go читает env раз)
         setZenTheme(prefs.themeId)
         selected.intValue = prefs.selectedServer
         selectedAwg.intValue = prefs.selectedAwg
@@ -1152,6 +1156,9 @@ class MainActivity : ComponentActivity() {
             // Резолвер, который назвала подписка. Запоминаем всегда — даже
             // если человек сейчас выбрал другой: передумает, и «Авто» уже
             // будет знать, что подставить.
+            // Лимиты подписок (сколько ГБ и дней осталось) — запомнить и показать.
+            com.zen.blaster.core.Quotas.merge(prefs, com.zen.blaster.core.Subscriptions.quotas)
+            quotaTick.intValue++
             val advised = com.zen.blaster.core.Subscriptions.subDns
             if (advised.isNotEmpty() && advised != prefs.autoDns) {
                 prefs.autoDns = advised
@@ -1643,6 +1650,7 @@ class MainActivity : ComponentActivity() {
         if (pinned == 2 && !XrayEngine.available(this))
             log("⚠️ Выбран Xray, но его бинарник недоступен — иду через sing-box")
         prefs.applyTuning()     // переключатели настроек — в ядра, до сборки конфига
+        if (n != null) tuneForConnect(n)   // подборщик: отпечаток, нарезка, mux — не ноды
         val fp = if (prefs.armor) ConfigBuilder.pickFingerprint() else ""
         // Режим белых списков: прикрываемся разрешённым доменом.
         // У аварийной ноды прикрытие включается САМО: она для того и заведена,
@@ -1744,7 +1752,8 @@ class MainActivity : ComponentActivity() {
         if (n?.type == "Hysteria2" && !hyViaXray) {
             val (bd, bu) = brutal()
             if (bd > 0) log("⚡ Hysteria2 в режиме Brutal: $bd↓ / $bu↑ Мбит/с")
-            else log("🌊 Hysteria2 на BBR — сам найдёт потолок канала (оценка сотовой ненадёжна, Brutal зажал бы скорость)")
+            else log(if (prefs.antiMl) "🌊 Hysteria2 на BBR — маскировка от ИИ: без ровного темпа Brutal, поток дышит как обычная загрузка"
+                     else "🌊 Hysteria2 на BBR — сам найдёт потолок канала (оценка сотовой ненадёжна, Brutal зажал бы скорость)")
         }
         // У группы провайдера конфиг его — нашей брони там нет, и врать о ней незачем.
         // Журнал называет то, что реально уходит в провод: отпечаток (edge —
@@ -1755,9 +1764,11 @@ class MainActivity : ComponentActivity() {
             else if (n?.raw?.isNotEmpty() == true) "🛡 Белосписочная группа — конфиг провайдера как есть, приветствие целиком"
             else "🛡 Броня: отпечаток ${if (viaXray) com.zen.blaster.core.XrayEngine.xrayFp(fp, n?.pbk?.isNotEmpty() == true) else ConfigBuilder.lastFingerprint}" +
                 (if (viaXray && dpiOn && prefs.chainVpnViaDpi) ", через ByeDPI"
+                 else if (viaXray && prefs.antiMl && n?.pbk?.isNotEmpty() == true) ", Reality целым приветствием (маскировка от ИИ)"
                  else if (viaXray && n?.wlLike() != true && prefs.fragOn) ", нарезка приветствия по 100–200 Б"
                  else if (viaXray && n?.wlLike() == true) ", приветствие целиком (имя разрешённое)" else "") +
                 (if (viaXray && prefs.muxOn && n?.flow.isNullOrEmpty() && n?.transport?.lowercase() !in setOf("xhttp", "splithttp")) ", mux" else "") +
+                (if (prefs.antiMl) ", keepalive вразнобой" else "") +
                 ", IPv6 off" + (if (prefs.blockQuic && n?.quic() != true) ", QUIC → TCP" else "") +
                 if (dpiOn) ", фрагментация TLS (ByeDPI)" else "")
         // В режиме прокси системный VPN не поднимается — согласие не нужно.
@@ -2597,6 +2608,44 @@ class MainActivity : ComponentActivity() {
     }
     // Смена режима туннеля из любого места (окно «Режимы», настройки, терминал):
     // одно состояние на экране и переподъём, если уже подключены.
+    // ПОДБОРЩИК при подключении (core/AutoTune): решаем, с каким сочетанием
+    // отпечатка, нарезки и mux идти, и запоминаем — исход запишет служба.
+    private fun tuneForConnect(n: Node) {
+        prefs.tuneCtx = ""
+        val cls = com.zen.blaster.core.AutoTune.nodeClass(n) ?: return
+        val base = com.zen.blaster.core.AutoTune.Arm(prefs.tlsFpChoice, prefs.fragOn, prefs.muxOn)
+        val carrier = com.zen.blaster.core.NetInfo.carrierKey(this)
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val pick = com.zen.blaster.core.AutoTune.choose(prefs, n, carrier, hour, base)
+        var arm = base
+        if (pick != null) {
+            if (prefs.autoTune == "auto") {
+                arm = pick.arm
+                com.zen.blaster.core.AutoTune.applyArm(arm)
+                log("🤖 Подборщик: на этом подключении ${arm.text()} — ${pick.why}")
+            } else log("🤖 Подборщик советует: ${pick.arm.text()} — ${pick.why}. " +
+                "Поставить самому — Настройки → Соединение")
+        }
+        prefs.tuneCtx = com.zen.blaster.core.AutoTune.context(carrier, cls, hour)
+        prefs.tuneArm = arm.key
+        prefs.tuneByTuner = arm != base
+    }
+
+    // ЛИМИТЫ ПОДПИСКИ маленькими цифрами (core/Quotas): «💾 37,6 из 50 ГБ · 📅 ещё
+    // 34 дн.». Оранжевым — меньше 10 % или 3 дней, красным — кончилось.
+    private val quotaTick = mutableIntStateOf(0)
+
+    @Composable
+    private fun QuotaLine(subName: String, center: Boolean = false) {
+        val q = remember(subName, quotaTick.intValue) { com.zen.blaster.core.Quotas.forSub(prefs, subName) } ?: return
+        val t = com.zen.blaster.core.Quotas.text(q)
+        if (t.isEmpty()) return
+        val c = when (com.zen.blaster.core.Quotas.level(q)) { 2 -> Color(0xFFE0483C); 1 -> Color(0xFFE87A3A); else -> ZenGray }
+        Text(if (center) t else "  $t", color = c, fontSize = 11.sp, maxLines = 1,
+            textAlign = if (center) TextAlign.Center else null,
+            modifier = if (center) Modifier.fillMaxWidth().padding(top = 2.dp) else Modifier)
+    }
+
     private fun switchTunnelMode(k: String) {
         if (tunMode.value == k && prefs.tunnelMode == k) return
         tunMode.value = k; prefs.tunnelMode = k; useProxy.value = k == "proxy"
@@ -3227,6 +3276,7 @@ class MainActivity : ComponentActivity() {
                                         Text("  ⚠ $stub — ноды ниже старые", color = Color(0xFFE87A3A),
                                             fontSize = 11.sp, maxLines = 2)
                                     }
+                                    QuotaLine(subName)
                                 }
                                 // На закрытой полке видно, здесь ли выбранный.
                                 if (!open && hasSelected)
@@ -3554,6 +3604,8 @@ class MainActivity : ComponentActivity() {
                         Text(subtitle, color = ZenGray, fontSize = 15.sp, maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 20.dp))
+                        // Лимит подписки текущей ноды — маленькими цифрами под строкой.
+                        nodes.getOrNull(selected.intValue)?.let { QuotaLine(it.sub, center = true) }
                     }
                 }
             }
@@ -3863,8 +3915,10 @@ class MainActivity : ComponentActivity() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(if (open) "▾" else "▸", color = ZenCyan, fontSize = 13.sp)
-                        Text("  $subName", color = ZenCyan, fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Column(Modifier.weight(1f)) {
+                            Text("  $subName", color = ZenCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            QuotaLine(subName)
+                        }
                         // На закрытой полке видно, что внутри: сколько живых из
                         // скольких и не здесь ли выбранный сервер.
                         if (!open && hasSelected)
@@ -4695,6 +4749,8 @@ class MainActivity : ComponentActivity() {
             }
             SetGroup("СОЕДИНЕНИЕ")
             SetCard(Icons.Outlined.Tune, "Соединение · VLESS / Reality", "mux, нарезка, QUIC, отпечаток, стек TUN") { TuningSection() }
+            SetCard(Icons.Outlined.AltRoute, "Маршрутизация", "свои списки: напрямую, через туннель, блок; реклама") { RoutingSection() }
+            SetCard(Icons.Outlined.DeveloperBoard, "Память ядер", "предел, сборка мусора, сколько занято сейчас") { MemorySection() }
 
             SetGroup("ПРИЛОЖЕНИЕ")
             SetCard(Icons.Outlined.Palette, "Внешний вид", "цветовая тема и надпись на главной", startOpen = false) {
@@ -5090,6 +5146,79 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // МАРШРУТИЗАЦИЯ — как «Прямые / Proxy / Block» в профиле маршрутизации INCY:
+    // свои списки по строке (домен — по суффиксу, адрес или подсеть), # —
+    // комментарий. Порядок: блок → через туннель → напрямую → обход РУ.
+    @Composable
+    private fun RoutingSection() {
+        Text("Применяется при следующем подключении. Домен — с поддоменами (vk.com — это и m.vk.com), " +
+            "адрес — 1.2.3.4 или подсеть 10.0.0.0/8.", color = ZenGray, fontSize = 11.sp,
+            modifier = Modifier.padding(bottom = 4.dp))
+        ToggleRow("Блокировать рекламу и трекеры — по списку geosite-ads, и без обхода РУ", prefs.adBlock) {
+            prefs.adBlock = it }
+        @Composable
+        fun ListBox(title: String, hint: String, initial: String, save: (String) -> Unit) {
+            var t by remember { mutableStateOf(initial) }
+            Text(title, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+            OutlinedTextField(
+                value = t, onValueChange = { t = it; save(it) },
+                placeholder = { Text(hint, color = ZenGray, fontSize = 12.sp) },
+                minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ZenCyan,
+                    unfocusedBorderColor = ZenDivider, cursorColor = ZenCyan))
+            val n = t.lines().count { it.substringBefore('#').isNotBlank() }
+            Text(if (n == 0) "пусто" else "правил: $n", color = ZenGray, fontSize = 11.sp)
+        }
+        ListBox("🚫 Блокировать", "doubleclick.net\nads.example.com", prefs.routeBlock) { prefs.routeBlock = it }
+        ListBox("🔐 Только через туннель", "chatgpt.com\nclaude.ai\ngemini.google.com", prefs.routeProxy) { prefs.routeProxy = it }
+        ListBox("➡️ Напрямую (мимо туннеля)", "sberbank.ru\n192.168.0.0/16", prefs.routeDirect) { prefs.routeDirect = it }
+        Text("«Через туннель» сильнее обхода РУ: российский сайт из этого списка всё равно пойдёт через VPN. " +
+            "Локальная сеть (192.168.*, 10.*) всегда мимо туннеля.", color = ZenGray, fontSize = 11.sp,
+            modifier = Modifier.padding(top = 8.dp))
+    }
+
+    // ПАМЯТЬ ЯДЕР — как «Память» у INCY: предел кучи Go и частота сборки мусора
+    // (MemTune), сколько занято прямо сейчас и «освободить» (перезапуск Xray
+    // на том же порту — туннель не рвётся).
+    @Composable
+    private fun MemorySection() {
+        var app by remember { mutableIntStateOf(MemTune.appMb()) }
+        var xray by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                val (a, x) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    MemTune.appMb() to MemTune.xrayMb() }
+                app = a; xray = x
+                kotlinx.coroutines.delay(2000)
+            }
+        }
+        Text("Сейчас: Zen и sing-box — ${if (app >= 0) "$app МБ" else "—"}" +
+            (if (xray >= 0) " · Xray — $xray МБ" else " · Xray не запущен"),
+            color = Color.White, fontSize = 14.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        ChoiceRow("Предел памяти ядра", listOf("0" to "Авто", "48" to "48 МБ", "64" to "64 МБ",
+            "96" to "96 МБ", "128" to "128 МБ", "192" to "192 МБ", "256" to "256 МБ"),
+            prefs.memLimitMb.toString()) { prefs.memLimitMb = it.toInt() }
+        ChoiceRow("Сборка мусора", listOf("eco" to "Экономно", "normal" to "Обычно", "fast" to "Быстрее"),
+            prefs.gcMode) { prefs.gcMode = it }
+        Text("Предел — мягкий: ядро не упадёт, а будет чаще чистить память. На слабых телефонах и при " +
+            "вылетах Xray ставьте 64–96 МБ и «Экономно»; на мощных — «Авто» и «Быстрее». " +
+            "Xray возьмёт новое со следующего подключения, sing-box — после перезапуска приложения.",
+            color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        Button(
+            onClick = {
+                System.gc()
+                if (connState.intValue != 0) startService(Intent(this@MainActivity, ZenVpnService::class.java)
+                    .apply { action = ZenVpnService.ACTION_XRAY_RESPAWN })
+                else toast("Память приложения почищена")
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+        ) { Text("🧹 ОСВОБОДИТЬ ПАМЯТЬ СЕЙЧАС", color = Color.White, fontSize = 13.sp) }
+    }
+
     // ТОНКАЯ НАСТРОЙКА СОЕДИНЕНИЯ — 10.11.2026, после того как VLESS и Reality
     // встали у всех: каждая вещь, которая меняет байты в проводе, — под рукой
     // и с честным описанием. Применяется при следующем подключении.
@@ -5097,6 +5226,18 @@ class MainActivity : ComponentActivity() {
     private fun TuningSection() {
         Text("Применяется при следующем подключении. Умолчания — по замерам на телефоне.",
             color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        ToggleRow("Маскировка от ИИ-фильтра — убирает приметы туннеля, по которым учится " +
+            "машинное обучение ТСПУ: keepalive вразнобой, Reality целым приветствием, Hysteria2 без " +
+            "ровного темпа Brutal", prefs.antiMl) { prefs.antiMl = it }
+        ChoiceRow("🤖 Подборщик (отпечаток, нарезка, mux — ноды не трогает)", listOf("off" to "Выкл",
+            "advise" to "Советовать", "auto" to "Подбирать сам"), prefs.autoTune) { prefs.autoTune = it; prefs.tuneMisses = 0 }
+        Text("Запоминает, какие сочетания живут на вашем операторе в это время суток, и при подключении " +
+            "ставит лучшее — только если ваше здесь уже падало. Меняет лишь при подключении, после 4 промахов " +
+            "подряд выключается сам. Что он знает — команда tune в терминале.", color = ZenGray, fontSize = 11.sp)
+        Text("🧽 Забыть всё, что выучил подборщик", color = ZenCyan, fontSize = 13.sp,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                prefs.tuneStats = "{}"; prefs.tuneMisses = 0; toast("Подборщик начнёт с чистого листа")
+            }.padding(vertical = 8.dp))
         ToggleRow("Мультиплексирование (Mux) — несколько потоков в одном соединении. " +
             "Выкл., как у INCY и Karing: придушат одно соединение — встанет всё", prefs.muxOn) {
             prefs.muxOn = it }
@@ -5453,7 +5594,11 @@ class MainActivity : ComponentActivity() {
                 "    stack auto|gvisor|system|mixed — как телефон отдаёт трафик в туннель\n" +
                 "    mode tun|tun+proxy|proxy — только VPN, VPN и локальный прокси, или только прокси\n" +
                 "    auth on|off — логин и пароль на локальном прокси\n" +
-                "    theme neon|forest|lavender|ocean|peach|sakura|moss|graphite — цветовая тема (сразу)",
+                "    theme neon|forest|lavender|ocean|peach|sakura|moss|graphite — цветовая тема (сразу)\n" +
+                "    antiml on|off — маскировка от ИИ-фильтра ТСПУ (убирает приметы туннеля)\n" +
+                "    tune off|advise|auto — подборщик: выключен, советует или подбирает сам\n" +
+                "    adblock on|off — блокировать рекламу и трекеры\n" +
+                "    mem 0|64|96|128… — предел памяти ядра в МБ (0 — авто) · gc eco|normal|fast — сборка мусора",
             "Покрутить настройки без лазанья по меню. Применится при следующем подключении " +
                 "(или сразу — командой reconnect).",
             "set mux off   ·   set fp ios   ·   set stack gvisor"),
@@ -5463,6 +5608,25 @@ class MainActivity : ComponentActivity() {
             "Прописать прокси в Telegram или браузере: всё нужное — в одном месте, " +
                 "логин и пароль можно скопировать в настройках (Режим туннеля).",
             "proxy   ·   proxy show"),
+        CliCmd("mem", "память", "сколько памяти занято",
+            "Показывает, сколько памяти сейчас держат Zen с sing-box и отдельно Xray, и какой стоит предел.",
+            "Если телефон выгружает VPN или Xray вылетает — видно, не в памяти ли дело. Предел: set mem 96.",
+            "mem   ·   set mem 96   ·   set gc eco"),
+        CliCmd("hello", "привет", "поздороваться с ИИ РКН",
+            "Опыт: через туннель к одному адресу два прогона — «как браузер» (пачки с паузами) и «как туннель» " +
+                "(ровная непрерывная загрузка). По секундам пишет скорость и ищет почерк классификатора: душит или рвёт " +
+                "ровный поток после окна наблюдения, а пачки не трогает. Тратит 50–200 МБ трафика.",
+            "Понять, есть ли в ТСПУ поведенческий ИИ-фильтр — или режут просто адрес и сеть. Гонять в разное время и на разных нодах.",
+            "hello   ·   hello 90"),
+        CliCmd("tune", "подборщик", "что выучил подборщик",
+            "Показывает режим подборщика и лучшие сочетания «отпечаток / нарезка / mux» для вашего оператора, " +
+                "вида ноды и времени суток — с числом удачных и неудачных подключений.",
+            "Понять, почему подборщик выбрал то, что выбрал. Ноды он не трогает. Режим: set tune auto|advise|off.",
+            "tune   ·   set tune advise"),
+        CliCmd("route", "маршруты", "свои правила маршрутизации",
+            "Показывает, сколько правил в списках «блок», «через туннель», «напрямую» и блокируется ли реклама.",
+            "Проверить, что нужные сайты идут куда надо. Сами списки — в Настройки → Маршрутизация.",
+            "route"),
         CliCmd("themes", "темы", "список цветовых тем",
             "Показывает все темы: короткое имя для set theme и пару слов о цветах. Галочка — текущая.",
             "Выбрать тему, не листая настройки: themes, потом set theme lavender.",
@@ -5553,6 +5717,8 @@ class MainActivity : ComponentActivity() {
                 val st = when (connState.intValue) { 0 -> "отключено"; 1 -> "подключаюсь…"; else -> "подключено" }
                 out("туннель: $st" + Stats.stage.value.let { if (it.isNotEmpty()) " · $it" else "" })
                 nodes.getOrNull(selected.intValue)?.let { out("нода: ${nodeLine(selected.intValue, it)}") }
+                nodes.getOrNull(selected.intValue)?.let { cur -> com.zen.blaster.core.Quotas.forSub(prefs, cur.sub)?.let {
+                    out("подписка: " + com.zen.blaster.core.Quotas.text(it)) } }
                 if (connState.intValue == 2) {
                     out("ядро: ${Stats.mode.value} · пинг ${Stats.ping.value} мс · " +
                         "↓ ${Stats.down.value / 1024} КБ/с ↑ ${Stats.up.value / 1024} КБ/с")
@@ -5637,6 +5803,31 @@ class MainActivity : ComponentActivity() {
                     else out("без пароля — включить: set auth on")
                 }
             }
+            "mem", "память" -> {
+                val x = MemTune.xrayMb()
+                out("Zen и sing-box: ${MemTune.appMb()} МБ · Xray: " + (if (x >= 0) "$x МБ" else "не запущен"))
+                out("предел: " + (if (prefs.memLimitMb > 0) "${prefs.memLimitMb} МБ" else "авто") + " · сборка мусора: ${prefs.gcMode}")
+            }
+            "hello", "привет" -> {
+                if (connState.intValue != 2) { out("✗ сначала подключись — опыт идёт через туннель (connect)"); return }
+                val sec = arg.toIntOrNull()?.coerceIn(20, 180) ?: 60
+                out("здороваюсь с ИИ РКН: два прогона по $sec с (≈${sec * 2 / 60 + 1} мин, ~50–200 МБ трафика)…")
+                kotlin.concurrent.thread(name = "zen-aiprobe", isDaemon = true) {
+                    com.zen.blaster.core.AiProbe.run(sec, say = { m -> runOnUiThread { out(m); log(m) } })
+                }
+            }
+            "tune", "подборщик" -> {
+                out("режим: " + mapOf("off" to "выключен", "advise" to "советует", "auto" to "подбирает сам")[prefs.autoTune])
+                val s = com.zen.blaster.core.AutoTune.summary(prefs)
+                if (s.isEmpty()) out("пока ничего не выучил — нужны подключения к Reality/TLS/XHTTP-нодам")
+                else { out("лучшие сочетания (удачи/неудачи), отпечаток/нарезка/mux:"); s.forEach { out(it) } }
+            }
+            "route", "маршруты" -> {
+                fun c(s: String) = s.lines().count { it.substringBefore('#').isNotBlank() }
+                out("блок: ${c(prefs.routeBlock)} · через туннель: ${c(prefs.routeProxy)} · напрямую: ${c(prefs.routeDirect)} · реклама: " +
+                    (if (prefs.adBlock) "блок" else "пропускать"))
+                out("списки — Настройки → Маршрутизация")
+            }
             "themes", "темы" -> ZEN_THEMES.forEach {
                 out("${it.id.padEnd(9)} ${it.name} — ${it.about}" + (if (it.id == prefs.themeId) "  ✓" else ""))
             }
@@ -5646,6 +5837,7 @@ class MainActivity : ComponentActivity() {
                 out("fp ${prefs.tlsFpChoice} · stack ${prefs.tunStack} · autoswitch ${f(prefs.autoSwitchNode)} · " +
                     "killswitch ${f(prefs.killSwitch)}")
                 out("mode ${prefs.tunnelMode} · auth ${f(prefs.localAuth)} · theme ${prefs.themeId}")
+                out("antiml ${f(prefs.antiMl)} · adblock ${f(prefs.adBlock)} · mem ${prefs.memLimitMb} · gc ${prefs.gcMode}")
             }
             "set" -> {
                 val k = parts.getOrNull(1)?.lowercase().orEmpty()
@@ -5661,6 +5853,11 @@ class MainActivity : ComponentActivity() {
                         "proxy" -> "proxy"; else -> null
                     }?.let { switchTunnelMode(it) }
                     "auth" -> b?.let { prefs.localAuth = it }
+                    "antiml" -> b?.let { prefs.antiMl = it }
+                    "tune" -> v.lowercase().takeIf { it in setOf("off", "advise", "auto") }?.let { prefs.autoTune = it; prefs.tuneMisses = 0 }
+                    "adblock" -> b?.let { prefs.adBlock = it }
+                    "mem" -> v.toIntOrNull()?.takeIf { it == 0 || it in 32..1024 }?.let { prefs.memLimitMb = it }
+                    "gc" -> v.lowercase().takeIf { it in setOf("eco", "normal", "fast") }?.let { prefs.gcMode = it }
                     "theme" -> ZEN_THEMES.firstOrNull { it.id == v.lowercase() }
                         ?.let { prefs.themeId = it.id; setZenTheme(it.id) }
                     "killswitch" -> b?.let { prefs.killSwitch = it }

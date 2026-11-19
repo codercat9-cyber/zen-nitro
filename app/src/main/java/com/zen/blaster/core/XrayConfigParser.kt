@@ -72,23 +72,48 @@ object XrayConfigParser {
     fun dnsFrom(body: String): String? = try {
         val t = body.trimStart()
         val arr = if (t.startsWith("[")) JSONArray(t) else JSONArray().put(JSONObject(t))
-        var found: String? = null
-        outer@ for (i in 0 until arr.length()) {
+        val all = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
             val servers = arr.optJSONObject(i)?.optJSONObject("dns")
                 ?.optJSONArray("servers") ?: continue
-            for (j in 0 until servers.length()) {
-                // Сервер бывает строкой, а бывает объектом с полем address.
-                val one = servers.opt(j)
-                val addr = when (one) {
-                    is String -> one
-                    is JSONObject -> one.optString("address")
-                    else -> ""
-                }
-                if (addr.startsWith("https://")) { found = addr; break@outer }
+            for (j in 0 until servers.length()) all += dnsAddr(servers.opt(j))
+        }
+        bestDns(all)
+    } catch (_: Throwable) { null }
+
+    // Адрес резолвера из записи dns.servers: строка, объект Xray/sing-box
+    // старого вида (address) или нового sing-box (type + server [+ path]).
+    fun dnsAddr(one: Any?): String = when (one) {
+        is String -> one
+        is JSONObject -> one.optString("address").ifEmpty {
+            val type = one.optString("type"); val server = one.optString("server")
+            if (server.isEmpty() || type.isEmpty()) ""
+            else {
+                val port = one.optInt("server_port", 0).let { if (it > 0) ":$it" else "" }
+                val path = if (type in setOf("https", "h3")) one.optString("path").ifEmpty { "/dns-query" } else ""
+                val scheme = if (type == "udp") "" else "$type://"
+                "$scheme$server$port$path"
             }
         }
-        found
-    } catch (_: Throwable) { null }
+        else -> ""
+    }
+
+    // Лучший резолвер из того, что назвала подписка: сначала DoH (https, h3),
+    // потом DoT/DoQ (tls, quic), потом обычный адрес — он идёт только ВНУТРЬ
+    // туннеля (remote-dns), где и так зашифрован; до туннеля Zen ходит своим
+    // DoH из списка. localhost, fakedns, dhcp и «как система» — мимо.
+    fun bestDns(addrs: List<String>): String? {
+        fun scheme(a: String) = if (a.contains("://")) a.substringBefore("://").lowercase() else "udp"
+        val ok = addrs.map { it.trim() }.filter { a ->
+            val s = scheme(a)
+            when (s) {
+                "https", "h3", "tls", "quic", "tcp" -> true
+                "udp" -> Resolver.isIpLiteral(a.removePrefix("udp://").substringBefore(':').trim('[', ']'))
+                else -> false
+            }
+        }
+        return ok.minByOrNull { when (scheme(it)) { "https", "h3" -> 0; "tls", "quic" -> 1; else -> 2 } }
+    }
 
     // Есть ли в теле ТОЛЬКО заглушка — чтобы сказать человеку прямо, что
     // подписка жива, но нас за своего не приняли.

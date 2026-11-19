@@ -39,6 +39,10 @@ object XrayEngine {
     // «тяжёлый» отпечаток, если человек выбрал его сам.
     @Volatile var muxOn = false
     @Volatile var fragOn = true
+    // Маскировка от ИИ-фильтра и память — из Prefs.applyTuning.
+    @Volatile var antiMl = true
+    @Volatile var memLimitMb = 0
+    @Volatile var gogc = 100
     @Volatile var allowHeavy = false
     fun xrayFp(fp: String, reality: Boolean): String = when (fp.lowercase()) {
         "chrome", "firefox", "safari" -> if (allowHeavy) fp else LIGHT_FP
@@ -278,6 +282,9 @@ object XrayEngine {
             // «x509: certificate signed by unknown authority» — выживают только
             // Reality-ноды, которые цепочку не проверяют вовсе.
             pb.environment()["SSL_CERT_DIR"] = CA_DIRS
+            // Память ядра (MemTune): мягкий потолок кучи и частота сборки мусора.
+            if (memLimitMb > 0) pb.environment()["GOMEMLIMIT"] = "${memLimitMb}MiB"
+            if (gogc != 100) pb.environment()["GOGC"] = gogc.toString()
             val p = pb.start()
             proc = p
 
@@ -638,7 +645,8 @@ object XrayEngine {
             val sec = st.optString("security", "none").lowercase()
             if (net in setOf("kcp", "mkcp", "quic") || sec == "none") continue
             val so = st.optJSONObject("sockopt") ?: JSONObject().also { st.put("sockopt", it) }
-            if (fragOn && so.optString("dialerProxy").isEmpty()) { so.put("dialerProxy", FRAG_TAG); needFrag = true }
+            if (fragOn && !(antiMl && sec == "reality") && so.optString("dialerProxy").isEmpty()) {
+                so.put("dialerProxy", FRAG_TAG); needFrag = true }
         }
         if (needFrag && FRAG_TAG !in tags) outs.put(JSONObject().put("tag", FRAG_TAG).put("protocol", "freedom")
             .put("settings", JSONObject().put("fragment", JSONObject()
@@ -777,7 +785,8 @@ object XrayEngine {
         // Через ByeDPI это НЕ включаем: он режет тот же пакет по-своему, и
         // две нарезки поверх друг друга дают мусор, который сервер не соберёт.
         // Keepalive до сервера — как у sing-box (см. ConfigBuilder): 30 с / 15 с.
-        val sockopt = JSONObject().put("tcpKeepAliveIdle", 30).put("tcpKeepAliveInterval", 15)
+        val (kaIdle, kaInt) = ConfigBuilder.keepAlive()
+        val sockopt = JSONObject().put("tcpKeepAliveIdle", kaIdle).put("tcpKeepAliveInterval", kaInt)
         if (viaDpi) {
             // Цепочка через ByeDPI: фрагментация ClientHello до того, как пакет
             // увидит оператор. dialerProxy — штатный способ Xray сцепить outbound'ы.
@@ -816,7 +825,10 @@ object XrayEngine {
             // не влезает в один TCP-пакет, и ТСПУ на таких спотыкается
             // (Reality-ноды Триллера и Пантеры 09.11: линия чистая, а Xray из
             // 25–48 дозвонов открывал 3).
-            if (fragOn) sockopt.put("dialerProxy", FRAG_TAG)
+            // МАСКИРОВКА ОТ ИИ: Reality — целым приветствием. Имя в нём чужое и
+            // разрешённое, резать нечего; а мелкие куски с паузами в начале потока —
+            // сами по себе приметы обходчика, их классификатор и выучит.
+            if (fragOn && !(antiMl && n.pbk.isNotEmpty())) sockopt.put("dialerProxy", FRAG_TAG)
         }
         if (sockopt.length() > 0) stream.put("sockopt", sockopt)
 
@@ -887,7 +899,7 @@ object XrayEngine {
                     .put("noises", JSONArray()
                         .put(JSONObject().put("type", "rand").put("packet", "10-20").put("delay", "10-16"))))
                 .put("streamSettings", JSONObject().put("sockopt", JSONObject()
-                    .put("tcpKeepAliveIdle", 30).put("tcpKeepAliveInterval", 15))))
+                    .put("tcpKeepAliveIdle", ConfigBuilder.keepAlive().first).put("tcpKeepAliveInterval", ConfigBuilder.keepAlive().second))))
 
         return JSONObject()
             // info, а не warning: на warning ядро молчит о том, ПОЧЕМУ не идёт
