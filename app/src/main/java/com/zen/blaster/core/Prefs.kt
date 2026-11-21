@@ -157,6 +157,13 @@ class Prefs(context: Context) {
     var tuneStats: String
         get() = sp.getString("tuneStats", "{}") ?: "{}"
         set(v) = sp.edit().putString("tuneStats", v).apply()
+    // МОЗГ СТОРОЖА (WatchBrain): вкл/выкл и его счёт по ситуациям.
+    var smartWatch: Boolean
+        get() = sp.getBoolean("smartWatch", true)
+        set(v) = sp.edit().putBoolean("smartWatch", v).apply()
+    var brainStats: String
+        get() = sp.getString("brainStats", "{}") ?: "{}"
+        set(v) = sp.edit().putString("brainStats", v).apply()
     var tuneMisses: Int
         get() = sp.getInt("tuneMisses", 0)
         set(v) = sp.edit().putInt("tuneMisses", v).apply()

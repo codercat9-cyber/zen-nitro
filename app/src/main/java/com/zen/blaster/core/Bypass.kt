@@ -32,11 +32,26 @@ object Bypass {
     @Volatile var protector: ((Socket) -> Boolean)? = null
     @Volatile var protectorUdp: ((DatagramSocket) -> Boolean)? = null
 
+    // Сеть, которой выходить мимо туннеля вместо protect(), — NetCheck
+    // поймал, что protect() шёл не той сетью (5G↔LTE, двойной Wi-Fi).
+    // Помним 3 минуты: дальше сеть могла смениться снова.
+    @Volatile private var prefer: android.net.Network? = null
+    @Volatile private var preferUntil = 0L
+    @Volatile var preferIface = ""
+
+    fun preferFor(n: android.net.Network, iface: String) {
+        prefer = n; preferIface = iface; preferUntil = System.currentTimeMillis() + 180_000L
+        Blackbox.note("🧭 выход мимо туннеля: protect() молчал, а $iface возит — 3 мин иду привязкой к $iface")
+    }
+
     // Вывести TCP-сокет из туннеля. Сокет ещё не соединён.
     fun arm(s: Socket): Socket {
         // Дескриптора у нового Socket() ещё нет — любой запрос свойства его
         // заводит (так делает и сам Network.bindSocket).
         try { s.reuseAddress } catch (_: Exception) {}
+        val pn = prefer
+        if (pn != null && System.currentTimeMillis() < preferUntil &&
+            (try { pn.bindSocket(s); true } catch (_: Throwable) { false })) return s
         protector?.let { p -> if (try { p(s) } catch (_: Throwable) { false }) return s }
         Resolver.physical()?.let { n -> try { n.bindSocket(s) } catch (_: Throwable) {} }
         return s

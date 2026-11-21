@@ -253,18 +253,34 @@ object LineProbe {
     // Контроль — разрешённый сайт. Возвращает вердикт, если сеть мертва
     // сама по себе, иначе null (дело в пути до нашего сервера).
     private fun control(out: MutableList<String>, d: Diag): String? {
-        val ip = Resolver.resolve("ya.ru") ?: run {
-            out += "5 контроль: ya.ru не нашёлся"
-            d["ctl"] = "dns_fail"
-            return "Сеть сама не работает: даже разрешённый сайт не находится. Проблема не в сервере — " +
-                "плохая связь или сеть глушат"
+        val ip = Resolver.resolve("ya.ru")
+        if (ip == null) { out += "5 контроль: ya.ru не нашёлся — стучусь по запасным адресам"; d["ctl"] = "dns_fail" }
+        val h = ip?.let { hello(it, 443, "ya.ru", out, "5 контроль") }
+        if (h != null) d["ctl"] = h.code
+        if (h?.ok == true) return null
+        // Перепроверка всеми путями (NetCheck): 15–22.11 «сеть сама не
+        // работает» больше чем в половине случаев было ложью — protect() шёл
+        // не той сетью, а 5G и INCY в это время работали.
+        val ctx = Resolver.app ?: return NET_DEAD
+        val r = NetCheck.check(ctx)
+        out += "5а контроль всеми путями: ${r.line()}"
+        out += "5а сети телефона: ${NetCheck.netsLine(ctx)}"
+        d["netchk"] = r.code()
+        return when {
+            // Сеть жива, вердикт «NET» был бы ложью — дальше по пути до сервера.
+            r.protectLied -> {
+                d["ctl"] = (h?.code ?: "dns_fail") + "/via_" + Bypass.preferIface
+                out += "5а ⇒ через protect() ya.ru молчит, а привязкой к ${Bypass.preferIface} отвечает — проверка ходила " +
+                    "не той сетью; сеть жива, дальше выхожу мимо туннеля через ${Bypass.preferIface}"
+                null
+            }
+            r.alive -> null      // со второго раза ответил тот же путь — сеть жива, дело в пути до сервера
+            else -> NET_DEAD
         }
-        val h = hello(ip, 443, "ya.ru", out, "5 контроль")
-        d["ctl"] = h.code
-        return if (h.ok) null
-        else "Сеть сама не работает: разрешённый сайт тоже не отвечает. Проблема не в сервере — " +
-            "плохая связь или сеть глушат"
     }
+
+    private const val NET_DEAD = "Сеть сама не работает: разрешённый сайт тоже не отвечает (TCP ya.ru и vk.com " +
+        "мимо туннеля — всеми путями). Проблема не в сервере — плохая связь или сеть глушат"
 
     // ---------------------------------------------------- обмен по TCP
 
@@ -317,6 +333,17 @@ object LineProbe {
     }
 
     private class Hello(val ok: Boolean, val verdict: String, val code: String)
+
+    // Для разбора ошибок ядра (CoreAutopsy): TCP-дозвон и приветствие TLS с
+    // дампом, мимо туннеля. Возвращает (ответил ли сервер, код, вердикт).
+    fun helloFor(ip: String, port: Int, sni: String, out: MutableList<String>, tag: String): Triple<Boolean, String, String> {
+        val h = hello(ip, port, sni, out, tag)
+        return Triple(h.ok, h.code, h.verdict)
+    }
+    fun synFor(ip: String, port: Int, ms: Int = 4000): Pair<Long, Throwable?> = tcpTry(ip, port, ms)
+    // Произвольный обмен с дампом — для локальных портов (SOCKS5 Xray).
+    fun exchangeFor(ip: String, port: Int, payload: ByteArray, what: String, out: MutableList<String>, tag: String): String =
+        exchange(ip, port, payload, what, out, tag).code()
 
     // Наше приветствие TLS и ответ на него.
     private fun hello(ip: String, port: Int, sni: String, out: MutableList<String>, tag: String): Hello {

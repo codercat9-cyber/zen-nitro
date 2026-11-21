@@ -74,7 +74,8 @@ object Resolver {
 
     // Приложение, чтобы дотянуться до ConnectivityManager. Ставится один раз
     // при старте; без него всё работает по-старому, просто без привязки сокета.
-    @Volatile private var app: android.content.Context? = null
+    @Volatile var app: android.content.Context? = null
+        private set
     fun attach(ctx: android.content.Context) { app = ctx.applicationContext }
 
     fun isIpLiteral(s: String): Boolean =

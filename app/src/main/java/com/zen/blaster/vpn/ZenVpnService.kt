@@ -682,6 +682,24 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 "ядро упало с исключением: ${t.javaClass.simpleName}: ${t.message?.take(160)}")
             // Падение ядра под работающим туннелем — повод поднять его заново,
             // а не бросать человека без связи и без защиты.
+            //
+            // Но не по кругу. Конфиг, который ядро не принимает («decode
+            // config», «unknown transport»), упадёт и на десятом подъёме:
+            // 21.11 XHTTP-нода в sing-box упала 10 раз за 3 с. Та же ошибка
+            // второй раз за 30 с — дальше не поднимаем, честно говорим почему.
+            val m = t.message.orEmpty().take(120)
+            val again = m == lastCrash && System.currentTimeMillis() - lastCrashAt < 30_000L
+            lastCrash = m; lastCrashAt = System.currentTimeMillis()
+            val badConfig = m.contains("decode config") || m.contains("unknown transport") ||
+                m.contains("unknown field") || m.contains("parse ")
+            if (badConfig && again) {
+                say("⛔ Ядро не принимает этот конфиг (та же ошибка второй раз): $m — по кругу не поднимаю. " +
+                    "Выберите «Авто» в ядре или другую ноду")
+                com.zen.blaster.core.Blackbox.note("⛔ конфиг отвергнут ядром дважды за 30 с — круг остановлен: $m")
+                Stats.stage.value = "Ядро не принимает конфиг"
+                stopVpn()
+                return
+            }
             if (everUp) { reconnect(); return }
             stopVpn()
         }
@@ -916,7 +934,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         statsTag = proxyTag
         statsRunning = true
         val sg = statsGen.incrementAndGet()
-        txSnap = -1L; rxSnap = -1L; seenAt.clear()
+        txSnap = -1L; rxSnap = -1L; seenAt.clear(); connBytes.clear()
         Stats.since.value = System.currentTimeMillis()
         com.zen.blaster.core.RadioKeeper.start(this) { say(it) }
 
@@ -1180,8 +1198,47 @@ class ZenVpnService : VpnService(), PlatformInterface {
                         // соединений ядра и перезапуск одного Xray на том же порту
                         // (он заново спросит адрес сервера). Полный переподъём —
                         // не чаще раза в 10 минут и только при живой сети.
-                        if (!com.zen.blaster.core.Prefs(this).autoSwitchNode && misses >= 3 &&
-                                System.currentTimeMillis() - missSince >= holdMs && !controlAlive()) {
+                        // Мёртвой сеть считаем не дольше 4 минут подряд: дальше
+                        // трясём всё равно — вдруг молчит только наш замер, а
+                        // ядро уже может (так было 20.11: «сеть мертва», а
+                        // через 3 с канал ожил сам).
+                        val deadTooLong = deadSince > 0 && System.currentTimeMillis() - deadSince >= 240_000L
+                        // МОЗГ СТОРОЖА (WatchBrain) решает первым: ждать, сбросить,
+                        // встряхнуть или переподнять — по опыту этой ситуации.
+                        // Выключен или уснул — ниже прежние правила.
+                        val bp = com.zen.blaster.core.Prefs(this)
+                        val pick = if (!bp.autoSwitchNode && misses >= 3 &&
+                                System.currentTimeMillis() - missSince >= holdMs) {
+                            val alive = controlAlive()
+                            if (alive) deadSince = 0L else if (deadSince == 0L) deadSince = System.currentTimeMillis()
+                            val fresh = System.currentTimeMillis() - lastKindAt < 600_000L
+                            val kind = when { !alive -> "NET"; fresh && lastKind != "NET" -> lastKind; else -> "-" }
+                            com.zen.blaster.core.WatchBrain.choose(bp,
+                                com.zen.blaster.core.WatchBrain.ctx(kind, com.zen.blaster.core.NetInfo.snapshot(this).mobile, lastUdp),
+                                rebuildOk = android.os.SystemClock.elapsedRealtime() - lastFullRebuild >= 10 * 60_000L)
+                                ?.also { if (!alive) netDeadSaid = true }
+                        } else null
+                        if (pick != null) {
+                            val silent = (System.currentTimeMillis() - missSince) / 1000
+                            say("🧠 ${pick.act.word} — ${pick.why}")
+                            com.zen.blaster.core.Blackbox.note("🧠 сторож: ${pick.act.word} · молчит $silent с · ${pick.why} · " +
+                                com.zen.blaster.core.NetInfo.line(this))
+                            when (pick.act) {
+                                com.zen.blaster.core.WatchBrain.Act.WAIT -> Stats.stage.value = if (netDeadSaid) "Канал молчит, и мимо туннеля тоже — жду сеть"
+                                    else "Канал молчит — жду, не рву"
+                                com.zen.blaster.core.WatchBrain.Act.RESET -> boxService?.resetNetwork()
+                                com.zen.blaster.core.WatchBrain.Act.RESPAWN -> softRecover("канал молчит $silent с")
+                                com.zen.blaster.core.WatchBrain.Act.REBUILD -> {
+                                    lastFullRebuild = android.os.SystemClock.elapsedRealtime()
+                                    misses = 0
+                                    reconnect()
+                                    return@Thread
+                                }
+                            }
+                            missSince = System.currentTimeMillis()
+                        } else if (!com.zen.blaster.core.Prefs(this).autoSwitchNode && misses >= 3 &&
+                                System.currentTimeMillis() - missSince >= holdMs && !deadTooLong &&
+                                !controlAlive().also { if (it) deadSince = 0L else if (deadSince == 0L) deadSince = System.currentTimeMillis() }) {
                             // СЕТЬ МОЛЧИТ САМА — ТРЯСТИ ТУННЕЛЬ БЕСПОЛЕЗНО.
                             //
                             // Журнал 14–19.11: из 43 встрясок большая часть шла,
@@ -1197,14 +1254,18 @@ class ZenVpnService : VpnService(), PlatformInterface {
                                     com.zen.blaster.core.NetInfo.line(this))
                                 netDeadSaid = true
                             }
-                            Stats.stage.value = "Сеть не отвечает — жду"
+                            Stats.stage.value = "Канал молчит, и мимо туннеля тоже — жду сеть"
                             missSince = System.currentTimeMillis()
                             silenceSince = 0L       // ждём сеть, а не ноду: к 10-минутному переподъёму не копим
                         } else if (!com.zen.blaster.core.Prefs(this).autoSwitchNode && misses >= 3 &&
                                 System.currentTimeMillis() - missSince >= holdMs) {
+                            if (deadTooLong) {
+                                say("🌐 Мимо туннеля молчит уже 4 мин — всё равно встряхиваю: вдруг молчит только наш замер")
+                                deadSince = System.currentTimeMillis()
+                            } else
                             if (netDeadSaid) { netDeadSaid = false; say("🌐 Сеть мимо туннеля снова отвечает") }
                             val silent = (System.currentTimeMillis() - missSince) / 1000
-                            softRecover("канал молчит $silent с при живой сети")
+                            softRecover(if (deadTooLong) "канал молчит $silent с, и мимо туннеля тоже" else "канал молчит $silent с при живой сети")
                             missSince = System.currentTimeMillis()
                             if (silenceSince == 0L) silenceSince = System.currentTimeMillis() - silent * 1000
                             val longDead = System.currentTimeMillis() - silenceSince >= 10 * 60_000L &&
@@ -1306,23 +1367,37 @@ class ZenVpnService : VpnService(), PlatformInterface {
     @Volatile private var lastFlowDump = 0L
     // Когда соединение впервые попало в опрос (id → elapsedRealtime): его возраст.
     private val seenAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Байты каждого соединения на прошлом опросе: id → (отдано, получено).
+    private val connBytes = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
 
     private fun watchOneWay(o: org.json.JSONObject, tag: String) {
         val arr = o.optJSONArray("connections") ?: return
-        var tx = 0L; var rx = 0L
+        val now = android.os.SystemClock.elapsedRealtime()
+        // РОСТ — ПО КАЖДОМУ СОЕДИНЕНИЮ, А НЕ ПО СУММЕ.
+        //
+        // Сумма по открытым сейчас соединениям падает, когда закрывается
+        // большое: приём «не рос», а отдача новых рукопожатий росла — и на
+        // живом Wi-Fi журнал 19–22.11 набрал 518 ложных «отдаём, а в ответ ни
+        // байта» с выводом «канал жив». Теперь приём вырос, если хоть одно
+        // соединение получило байты с прошлого опроса (новое — с байтами).
+        var txUp = false; var rxUp = false
+        val cur = HashMap<String, Pair<Long, Long>>()
         for (i in 0 until arr.length()) {
             val c = arr.optJSONObject(i) ?: continue
             if (!viaProxy(c, tag)) continue
-            tx += c.optLong("upload"); rx += c.optLong("download")
+            val id = c.optString("id"); val up = c.optLong("upload"); val dn = c.optLong("download")
+            cur[id] = up to dn
+            val was = connBytes[id]
+            if (up > (was?.first ?: 0L)) txUp = true
+            if (dn > (was?.second ?: 0L)) rxUp = true
         }
-        val now = android.os.SystemClock.elapsedRealtime()
+        connBytes.clear(); connBytes.putAll(cur)
         val ids = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id") }.toSet()
         ids.forEach { seenAt.putIfAbsent(it, now) }
         seenAt.keys.retainAll(ids)
-        if (txSnap < 0) { txSnap = tx; rxSnap = rx; txGrewAt = now; rxGrewAt = now; return }
-        if (tx > txSnap) txGrewAt = now
-        if (rx > rxSnap) rxGrewAt = now
-        txSnap = tx; rxSnap = rx
+        if (txSnap < 0) { txSnap = 0; rxSnap = 0; txGrewAt = now; rxGrewAt = now; return }
+        if (txUp) txGrewAt = now
+        if (rxUp) rxGrewAt = now
         val rxIdle = now - rxGrewAt
         if (now - txGrewAt < 3_000L && rxIdle >= 15_000L && now - lastFlowDump > 180_000L) {
             lastFlowDump = now
@@ -1400,13 +1475,17 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // Канал ожил — снимаем с кольца «Нет сети» / «Канал молчит».
     private fun clearWaitStage() {
         val s = Stats.stage.value
-        if (s.startsWith("Нет сети") || s.startsWith("Канал молчит")) Stats.stage.value = ""
+        if (s.startsWith("Нет сети") || s.startsWith("Канал молчит") || s.startsWith("Сеть не отвечает") ||
+            s.startsWith("Оператор режет")) Stats.stage.value = ""
     }
 
+    // 22.11: не только «активная» сеть — на Xiaomi при пересадке 5G↔LTE и
+    // wlan0↔wlan1 она на миг пустая, а новая уже есть; кольцо писало «Нет сети».
     private fun hasUnderlyingNet(): Boolean = try {
         val n = cm.activeNetwork
         val c = n?.let { cm.getNetworkCapabilities(it) }
-        c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        (c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) ||
+            com.zen.blaster.core.NetCheck.physicals(this).isNotEmpty()
     } catch (_: Throwable) {
         true    // не смогли выяснить — ведём себя как раньше, не глушим сторожа
     }
@@ -1437,21 +1516,38 @@ class ZenVpnService : VpnService(), PlatformInterface {
     @Volatile private var lastFullRebuild = 0L
     @Volatile private var held = false
     @Volatile private var netDeadSaid = false
+    // Последнее падение ядра — чтобы не поднимать по кругу конфиг, который оно не берёт.
+    @Volatile private var lastCrash = ""
+    @Volatile private var lastCrashAt = 0L
 
     // Жива ли сама сеть — мимо туннеля, до разрешённых сайтов (ya.ru, vk.com):
     // хоть один ответил на TCP за 2,5 с — сеть есть, молчит только туннель.
+    //
+    // 22.11: одного пути (protect) мало — он врал «сеть мертва» при живом 5G
+    // и рабочем INCY. Теперь NetCheck: protect и привязка к каждой физической
+    // сети параллельно, и каждая попытка — в журнал.
     private fun controlAlive(): Boolean {
-        for (h in listOf("ya.ru", "vk.com")) try {
-            val a = com.zen.blaster.core.Bypass.dns.lookup(h).firstOrNull() ?: continue
-            com.zen.blaster.core.Bypass.socket().use { it.connect(java.net.InetSocketAddress(a, 443), 2500) }
-            return true
-        } catch (_: Throwable) {}
-        return false
+        val r = com.zen.blaster.core.NetCheck.check(this)
+        if (r.protectLied)
+            say("🧭 Мимо туннеля protect() молчал, а ${com.zen.blaster.core.Bypass.preferIface} возит — " +
+                "проверки и пинги иду через ${com.zen.blaster.core.Bypass.preferIface}")
+        if (!r.alive)
+            com.zen.blaster.core.Blackbox.note("🌐 контроль мимо туннеля: ${r.line()} · сети: " +
+                com.zen.blaster.core.NetCheck.netsLine(this) + " · #NETCHK " + r.code())
+        return r.alive
     }
+    // Последний вердикт разбора линии (для мозга сторожа) и UDP ли нода.
+    @Volatile private var lastKind = "-"
+    @Volatile private var lastKindAt = 0L
+    @Volatile private var lastUdp = false
+    // С какого момента сторож считает сеть мёртвой (0 — живая).
+    @Volatile private var deadSince = 0L
 
     // Сеть вернулась после «не отвечает»: соединения, открытые в провал, висят
     // мёртвыми — сбрасываем их сразу, чтобы приложения переоткрыли.
     private fun netBack() {
+        deadSince = 0L
+        if (com.zen.blaster.core.WatchBrain.hasPending) com.zen.blaster.core.WatchBrain.recovered(com.zen.blaster.core.Prefs(this))
         if (!netDeadSaid) return
         netDeadSaid = false
         boxService?.resetNetwork()
@@ -1617,6 +1713,30 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 com.zen.blaster.core.NetInfo.line(this))
             r.lines.forEach { com.zen.blaster.core.Blackbox.note("   $it") }
             com.zen.blaster.core.Blackbox.note("   ⇒ ${r.verdict}")
+            lastKind = r.kind.name; lastKindAt = System.currentTimeMillis(); lastUdp = t.udp
+            // UDP К НОДЕ РЕЖУТ, А СЕТЬ ЖИВА — ГОВОРИМ ЭТО ПРЯМО.
+            //
+            // 21.11, Tele2: «Bypass-hy2-AT» (Hysteria2) 12 минут молчала, сторож
+            // тряс её по кругу, а разбор уже знал ответ: UDP к 147.45.71.21
+            // тишина, ya.ru по QUIC отвечает за 56 мс, сам сервер по TCP — за
+            // 85 мс. Hysteria и TUIC ходят только по UDP — на этой сети они не
+            // встанут ни с какой встряски, а INCY в это время сидел на TCP-ноде.
+            if (r.kind == com.zen.blaster.core.LineProbe.Kind.UDP && t.udp) {
+                val auto = com.zen.blaster.core.Prefs(this).autoSwitchNode
+                Stats.stage.value = "Оператор режет UDP к ноде — нужна TCP-нода"
+                say("📵 UDP до «$node» режут (ya.ru по QUIC отвечает, сам сервер по TCP жив) — " +
+                    "эта нода ходит только по UDP и на этой сети не встанет. Выберите ноду на TCP: " +
+                    "VLESS Reality или XHTTP" + (if (auto) "" else " — сам на другие ноды не перехожу, это в настройках"))
+                updateNotif(null)
+            }
+            // АДРЕС НОДЫ РЕЖУТ: TCP до сервера молчит, а разрешённый сайт жив.
+            // Журнал 15–22.11: так — 119 встрясок, помогла одна. Трясти нечего.
+            if (r.kind == com.zen.blaster.core.LineProbe.Kind.IP) {
+                Stats.stage.value = "Оператор режет адрес ноды — нужна другая нода"
+                say("⛔ До «$node» (${t.host}) не доходит даже SYN, а ya.ru мимо туннеля отвечает — " +
+                    "адрес ноды режут. Встряски тут не помогают; выберите ноду на другом адресе")
+                updateNotif(null)
+            }
         }
     }
 
@@ -2420,6 +2540,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
             blocked && !up -> "🔒 Трафик закрыт — восстанавливаю туннель"
             st.startsWith("Нет сети") -> "Нет сети — жду"
             st.startsWith("Канал молчит") -> "Канал молчит — восстанавливаю"
+            st.startsWith("Оператор режет UDP") -> "📵 Оператор режет UDP к ноде — нужна TCP-нода"
+            st.startsWith("Оператор режет адрес") -> "⛔ Оператор режет адрес ноды — нужна другая нода"
             st.startsWith("Переподключаюсь") -> st
             st.startsWith("Нода не принимает") -> st
             !up -> if (st.isNotEmpty() && st != "Готово") "Подключаюсь · $st" else "Подключаюсь…"

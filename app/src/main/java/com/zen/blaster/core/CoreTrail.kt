@@ -31,7 +31,11 @@ object CoreTrail {
         "app/proxyman/outbound: |\\[Xray\\] ")
     private val BAD = Regex("(?i)fail|error|timeout|timed out|refused|reset|eof|unreachable|rejected|" +
         "no route|deadline|denied|verification|handshake|closed pipe|broken pipe|no available|missing default")
-    private val MUTE = Regex("(?i)use of closed network connection|context canceled|Connection closed immediately|deprecated")
+    // 22.11: «endpoint not connected» (gVisor закрывает уже ушедшее соединение
+    // приложения, ×200 за ночь) и «failed to handle UDP input … closed pipe» (Xray
+    // закрыл UDP-сессию, ×588) — не беды, а шум; они вытесняли из следа настоящие.
+    private val MUTE = Regex("(?i)use of closed network connection|context canceled|Connection closed immediately|deprecated|" +
+        "endpoint not connected|failed to handle UDP input")
 
     @Synchronized fun reset() { hits.clear(); dials.clear(); opened.clear() }
 
@@ -44,6 +48,7 @@ object CoreTrail {
         if (text.isEmpty()) return
         // Ключ без чисел: «dial tcp 1.2.3.4:445: i/o timeout» с разными
         // портами источника — одна и та же беда.
+        CoreAutopsy.onError(text)       // новая беда с адресом — разбор по байтам
         val key = text.replace(Regex("\\d+"), "#")
         synchronized(this) {
             val now = System.currentTimeMillis()
