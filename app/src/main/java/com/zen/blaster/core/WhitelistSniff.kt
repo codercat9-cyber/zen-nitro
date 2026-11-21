@@ -85,8 +85,20 @@ object WhitelistSniff {
         coroutineScope {
             val a = ALLOWED.map { (h, p) -> async { reach(h, p) } }
             val n = NEUTRAL.map { (h, p) -> async { reach(h, p) } }
-            val allowedOk = a.awaitAll().count { it }
-            val neutralOk = n.awaitAll().count { it }
+            var allowedOk = a.awaitAll().count { it }
+            var neutralOk = n.awaitAll().count { it }
+            // «Сети нет вовсе» — только если и NetCheck (все пути) молчит.
+            // Ответил другой путь — protect() ходил не той сетью; NetCheck
+            // запомнил рабочую, переспрашиваем ею (22.11, Tele2 5G).
+            if (allowedOk == 0 && neutralOk == 0) Resolver.app?.let { ctx ->
+                val r = NetCheck.check(ctx)
+                Blackbox.note("🧾 опрос сети 0/0 — перепроверка всеми путями: ${r.line()}")
+                if (r.alive) {
+                    allowedOk = ALLOWED.map { (h, p) -> async { reach(h, p) } }.awaitAll().count { it }
+                    neutralOk = NEUTRAL.map { (h, p) -> async { reach(h, p) } }.awaitAll().count { it }
+                    if (allowedOk == 0 && neutralOk == 0) allowedOk = 1   // сеть жива — «нет вовсе» было бы враньём
+                }
+            }
             Verdict(
                 // Порог намеренно строгий: один открывшийся разрешённый адрес
                 // при одном закрытом заграничном — это ещё не режим, это могла

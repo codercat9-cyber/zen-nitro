@@ -270,7 +270,8 @@ object XrayEngine {
         else claim()
         return try {
             val cfg = File(ctx.filesDir, "xray_config.json")
-            cfg.writeText(withSocks(retargetDpi(cloudflareSafe(resolveServer(configJson, onLog), onLog))))
+            val ready = withSocks(retargetDpi(cloudflareSafe(resolveServer(configJson, onLog), onLog)))
+            cfg.writeText(if (fromModule) toFinalmask(ready) else ready)
 
             val pb = ProcessBuilder(cmd + listOf("run", "-c", cfg.absolutePath))
                 .directory(ctx.filesDir)
@@ -652,6 +653,53 @@ object XrayEngine {
             .put("settings", JSONObject().put("fragment", JSONObject()
                 .put("packets", "tlshello").put("length", "100-200").put("interval", "10-20"))))
     }
+
+    // НАРЕЗКА — В FINALMASK, А НЕ ЧЕРЕЗ ВЫХОД freedom (22.11.2026).
+    //
+    // Модуль Xray (26.10.29+) пишет на каждый подъём: «"fragment" in Freedom is
+    // deprecated, will be removed soon … "fragment" in "streamSettings.finalmask.tcp"»
+    // (журнал 20–21.11 — десятки раз). Уберут — и броня молча перестанет
+    // резать приветствие, как уже было с sockopt.fragment до 3.7.7. Поэтому
+    // для модуля переносим: выходам с dialerProxy="frag" — маска
+    // finalmask.tcp {type: fragment, packets, length, delay} прямо в их
+    // streamSettings, keepalive нарезчика — в их sockopt, сам выход frag
+    // убираем. Шум freedom (noises) касался только UDP через нарезчик, а
+    // через него шёл TCP прокси — он и не работал, его не переносим.
+    // Встроенному 26.10.10 — по-старому: про finalmask.tcp у него нет уверенности.
+    internal fun toFinalmask(configJson: String): String = try {
+        val o = JSONObject(configJson)
+        val outs = o.optJSONArray("outbounds")
+        var frag: JSONObject? = null
+        if (outs != null) for (i in 0 until outs.length()) outs.optJSONObject(i)?.let {
+            if (it.optString("tag") == FRAG_TAG && it.optString("protocol") == "freedom") frag = it }
+        val f = frag?.optJSONObject("settings")?.optJSONObject("fragment")
+        if (outs == null || frag == null || f == null) configJson else {
+            val mask = JSONObject().put("type", "fragment").put("settings", JSONObject()
+                .put("packets", f.optString("packets", "tlshello"))
+                .put("length", f.optString("length", "100-200"))
+                .put("delay", f.optString("interval", "10-20")))
+            val ka = frag!!.optJSONObject("streamSettings")?.optJSONObject("sockopt")
+            var moved = 0
+            for (i in 0 until outs.length()) {
+                val st = outs.optJSONObject(i)?.optJSONObject("streamSettings") ?: continue
+                val so = st.optJSONObject("sockopt") ?: continue
+                if (so.optString("dialerProxy") != FRAG_TAG) continue
+                so.remove("dialerProxy")
+                ka?.keys()?.forEach { k -> if (!so.has(k)) so.put(k, ka.get(k)) }
+                if (so.length() == 0) st.remove("sockopt")
+                val fm = st.optJSONObject("finalmask") ?: JSONObject().also { st.put("finalmask", it) }
+                val tcp = fm.optJSONArray("tcp") ?: JSONArray().also { fm.put("tcp", it) }
+                if ((0 until tcp.length()).none { tcp.optJSONObject(it)?.optString("type") == "fragment" })
+                    tcp.put(JSONObject(mask.toString()))
+                moved++
+            }
+            if (moved == 0) configJson else {
+                val keep = JSONArray()
+                for (i in 0 until outs.length()) if (outs.opt(i) !== frag) keep.put(outs.get(i))
+                o.put("outbounds", keep).toString()
+            }
+        }
+    } catch (_: Throwable) { configJson }
 
     // Сколько серверов в группе — для журнала.
     fun groupSize(n: Node): Int = try {

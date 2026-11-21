@@ -1637,20 +1637,30 @@ class MainActivity : ComponentActivity() {
         val pinned = prefs.tunnelEngine          // 0 авто, 1 sing-box, 2 Xray
         val viaXray = when {
             forceXray != null -> forceXray && XrayEngine.available(this)  // это откат
-            pinned == 1 -> false
+            // sing-box выбран руками, а транспорт ему не по силам (XHTTP, …):
+            // 21.11 на Tele2 «Обход-6» с XHTTP так упала 10 раз за 3 с
+            // («unknown transport type: xhttp») — ядро падало, каскад повторял.
+            // Такой ноде — Xray, ручной выбор действует на остальные.
+            pinned == 1 -> n != null && XrayEngine.handles(n) && XrayEngine.available(this)
             pinned == 2 -> XrayEngine.available(this)
             else -> autoXray
         }
         // Выбранное руками ядро может просто не уметь эту ноду. Молчать об
         // этом нельзя: со стороны будет «нода не поднимается», и человек
         // пойдёт менять сервер вместо того, чтобы вернуть «Авто».
-        if (pinned == 1 && autoXray && n != null)
+        if (pinned == 1 && n != null && viaXray)
             log("⚠️ Выбран sing-box, но транспорт ${n.transport.uppercase()} умеет только Xray — " +
-                "скорее всего не поднимется. Верните «Авто».")
+                "эту ноду веду через Xray, остальные — через sing-box, как выбрано")
+        else if (pinned == 1 && n != null && XrayEngine.handles(n))
+            log("⚠️ Выбран sing-box, но транспорт ${n.transport.uppercase()} умеет только Xray, а Xray недоступен — " +
+                "не поднимется. Верните «Авто».")
         if (pinned == 2 && !XrayEngine.available(this))
             log("⚠️ Выбран Xray, но его бинарник недоступен — иду через sing-box")
         prefs.applyTuning()     // переключатели настроек — в ядра, до сборки конфига
         if (n != null) tuneForConnect(n)   // подборщик: отпечаток, нарезка, mux — не ноды
+        // Разбор ошибок ядра (CoreAutopsy) узнаёт адрес ноды и шлёт ей её же имя.
+        if (n != null) { com.zen.blaster.core.CoreAutopsy.nodeHost = n.addr
+            com.zen.blaster.core.CoreAutopsy.nodeSniName = n.sni.ifEmpty { n.host } }
         val fp = if (prefs.armor) ConfigBuilder.pickFingerprint() else ""
         // Режим белых списков: прикрываемся разрешённым доменом.
         // У аварийной ноды прикрытие включается САМО: она для того и заведена,
@@ -3774,12 +3784,16 @@ class MainActivity : ComponentActivity() {
             val dead = state == 2 && stage.startsWith("Нода не принимает")
             val noNet = state == 2 && stage.startsWith("Нет сети")
             val silent = state == 2 && stage.startsWith("Канал молчит")
+            val udpCut = state == 2 && stage.startsWith("Оператор режет UDP")
+            val ipCut = state == 2 && stage.startsWith("Оператор режет адрес")
             val shaky = state == 2 && !dead && (stage.startsWith("Переподключаюсь") ||
                 stage.startsWith("Поднимаю ядро") || stage.startsWith("Проверяю канал") || noNet || silent)
             val label = when {
                 dead -> "Нет связи"
                 noNet -> "Нет сети"
                 silent -> "Связь пропала…"
+                udpCut -> "UDP режут"
+                ipCut -> "Адрес режут"
                 shaky -> "Переподключаюсь…"
                 state == 2 -> "Подключено"
                 state == 1 -> "Подключение…"
@@ -5238,6 +5252,13 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                 prefs.tuneStats = "{}"; prefs.tuneMisses = 0; toast("Подборщик начнёт с чистого листа")
             }.padding(vertical = 8.dp))
+        ToggleRow("🧠 Умный сторож — учится, что возвращает канал на вашей сети: ждать, сбросить соединения, " +
+            "встряхнуть Xray или переподнять туннель. Ноды не трогает, туннель не роняет, после 12 промахов " +
+            "подряд уступает обычному сторожу", prefs.smartWatch) { prefs.smartWatch = it }
+        Text("🧽 Забыть опыт умного сторожа", color = ZenCyan, fontSize = 13.sp,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                com.zen.blaster.core.WatchBrain.forget(prefs); toast("Сторож снова решает по журналу 15–22.11")
+            }.padding(vertical = 8.dp))
         ToggleRow("Мультиплексирование (Mux) — несколько потоков в одном соединении. " +
             "Выкл., как у INCY и Karing: придушат одно соединение — встанет всё", prefs.muxOn) {
             prefs.muxOn = it }
@@ -5597,6 +5618,7 @@ class MainActivity : ComponentActivity() {
                 "    theme neon|forest|lavender|ocean|peach|sakura|moss|graphite — цветовая тема (сразу)\n" +
                 "    antiml on|off — маскировка от ИИ-фильтра ТСПУ (убирает приметы туннеля)\n" +
                 "    tune off|advise|auto — подборщик: выключен, советует или подбирает сам\n" +
+                "    brain on|off — умный сторож: сам выбирает, ждать, сбросить, встряхнуть или переподнять\n" +
                 "    adblock on|off — блокировать рекламу и трекеры\n" +
                 "    mem 0|64|96|128… — предел памяти ядра в МБ (0 — авто) · gc eco|normal|fast — сборка мусора",
             "Покрутить настройки без лазанья по меню. Применится при следующем подключении " +
@@ -5623,6 +5645,11 @@ class MainActivity : ComponentActivity() {
                 "вида ноды и времени суток — с числом удачных и неудачных подключений.",
             "Понять, почему подборщик выбрал то, что выбрал. Ноды он не трогает. Режим: set tune auto|advise|off.",
             "tune   ·   set tune advise"),
+        CliCmd("brain", "мозг", "что выучил умный сторож",
+            "Показывает, что помогает вернуть канал в каждой ситуации (сеть мертва, адрес режут, UDP режут…): " +
+                "ждать, сбросить соединения, встряхнуть Xray или переподнять туннель — с числом удач и попыток.",
+            "Понять, почему сторож сделал то, что сделал. Ноды он не трогает. Забыть — brain forget, выключить — set brain off.",
+            "brain   ·   brain forget   ·   set brain off"),
         CliCmd("route", "маршруты", "свои правила маршрутизации",
             "Показывает, сколько правил в списках «блок», «через туннель», «напрямую» и блокируется ли реклама.",
             "Проверить, что нужные сайты идут куда надо. Сами списки — в Настройки → Маршрутизация.",
@@ -5822,6 +5849,12 @@ class MainActivity : ComponentActivity() {
                 if (s.isEmpty()) out("пока ничего не выучил — нужны подключения к Reality/TLS/XHTTP-нодам")
                 else { out("лучшие сочетания (удачи/неудачи), отпечаток/нарезка/mux:"); s.forEach { out(it) } }
             }
+            "brain", "мозг" -> {
+                if (arg.lowercase() == "forget") { com.zen.blaster.core.WatchBrain.forget(prefs); out("🧠 опыт сторожа забыт — снова решаю по журналу 15–22.11"); return }
+                com.zen.blaster.core.WatchBrain.summary(prefs).forEach { out(it) }
+                out("действия: wait — жду · reset — сброс соединений · respawn — встряска с Xray · rebuild — переподъём; ноды не трогаю")
+                out("забыть опыт — brain forget · выключить — set brain off")
+            }
             "route", "маршруты" -> {
                 fun c(s: String) = s.lines().count { it.substringBefore('#').isNotBlank() }
                 out("блок: ${c(prefs.routeBlock)} · через туннель: ${c(prefs.routeProxy)} · напрямую: ${c(prefs.routeDirect)} · реклама: " +
@@ -5856,6 +5889,7 @@ class MainActivity : ComponentActivity() {
                     "antiml" -> b?.let { prefs.antiMl = it }
                     "tune" -> v.lowercase().takeIf { it in setOf("off", "advise", "auto") }?.let { prefs.autoTune = it; prefs.tuneMisses = 0 }
                     "adblock" -> b?.let { prefs.adBlock = it }
+                    "brain" -> b?.let { prefs.smartWatch = it }
                     "mem" -> v.toIntOrNull()?.takeIf { it == 0 || it in 32..1024 }?.let { prefs.memLimitMb = it }
                     "gc" -> v.lowercase().takeIf { it in setOf("eco", "normal", "fast") }?.let { prefs.gcMode = it }
                     "theme" -> ZEN_THEMES.firstOrNull { it.id == v.lowercase() }

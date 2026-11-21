@@ -81,7 +81,7 @@ object AutoTune {
     }
 
     // Выборка из Beta(a, b) через два Gamma — без внешних библиотек.
-    private fun beta(a: Double, b: Double, r: java.util.Random): Double {
+    internal fun beta(a: Double, b: Double, r: java.util.Random): Double {
         val x = gamma(a, r); val y = gamma(b, r); return x / (x + y)
     }
     private fun gamma(k: Double, r: java.util.Random): Double {
