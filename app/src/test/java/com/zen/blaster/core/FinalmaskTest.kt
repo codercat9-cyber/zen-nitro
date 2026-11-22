@@ -48,3 +48,18 @@ class FinalmaskTest {
         assertTrue(XrayEngine.toFinalmask("не json") == "не json")
     }
 }
+
+// Hysteria2 через Xray: udphop — ПОСЛЕДНЕЙ маской (Xray переворачивает список), 22.11.2026.
+class Hy2MaskOrderTest {
+    @Test fun udphopLast() {
+        val n = com.zen.blaster.model.Node("Hysteria2", "hy2", "203.0.113.27", 443, auth = "s", sni = "hy.example.com",
+            obfs = "salamander", obfsPw = "pw", hopPorts = "20000-30000", alpn = "h3")
+        for (armor in listOf(false, true)) {
+            val udp = XrayEngine.buildConfig(n, armor = armor, fp = "chrome").getJSONArray("outbounds").getJSONObject(0)
+                .getJSONObject("streamSettings").getJSONObject("finalmask").getJSONArray("udp")
+            val types = (0 until udp.length()).map { udp.getJSONObject(it).getString("type") }
+            assertEquals("udphop", types.last())
+            assertEquals("salamander", types.first())
+        }
+    }
+}

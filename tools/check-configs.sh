@@ -39,8 +39,31 @@ if [ -x "$XR" ]; then
         | $o.protocol == "vless" and ($s == "" or $s == "none") and ($u == "" or $u == "none")' \
         "$f" >/dev/null
     then xskip=$((xskip+1)); continue; fi
+    # Модулю клиент отдаёт нарезку в finalmask (XrayEngine.toFinalmask, файлы
+    # *-mod.json); форма с выходом frag — только для встроенного ядра.
+    if [ -n "${XRAY_MODULE:-}" ] && jq -e '[.outbounds[].tag] | index("frag")' "$f" >/dev/null 2>&1
+    then xskip=$((xskip+1)); continue; fi
     if out=$("$XR" run -test -c "$f" 2>&1); then xok=$((xok+1))
-    else xbad=$((xbad+1)); echo "✗ xray/$(basename "$f"): $(echo "$out" | tail -2)" | head -3; fi
+    else xbad=$((xbad+1)); echo "✗ xray/$(basename "$f"): $(echo "$out" | tail -2)" | head -3; continue; fi
+    # ПРОБНЫЙ ДОЗВОН (22.11.2026). `-test` только разбирает конфиг, а порядок
+    # масок finalmask Xray проверяет при дозвоне: «incorrect index: 1
+    # *udphop.Config» прошёл -test и уронил Hysteria2 на телефоне. Конфиги с
+    # масками и Hysteria поднимаем по-настоящему и стучимся через SOCKS: адреса
+    # в матрице тестовые, ответа нет — но и ошибок сборки быть не должно.
+    if jq -e '[.outbounds[].streamSettings.finalmask // empty] | length > 0
+              or ([.outbounds[].protocol] | index("hysteria"))' "$f" >/dev/null 2>&1; then
+      tmp=$(mktemp); log=$(mktemp)
+      jq '.inbounds[0].port = 31999 | .inbounds[0].listen = "127.0.0.1" | .inbounds[0].settings.auth = "noauth"' "$f" > "$tmp"
+      timeout 6 "$XR" run -c "$tmp" > "$log" 2>&1 & xp=$!
+      sleep 1.5; curl -s -m 3 --socks5-hostname 127.0.0.1:31999 http://example.com -o /dev/null; sleep 0.5
+      kill $xp 2>/dev/null; wait $xp 2>/dev/null
+      pat="incorrect index|failed to build|panic"; [ -n "${XRAY_MODULE:-}" ] && pat="$pat|deprecated"
+      if grep -qE "$pat" "$log"; then
+        xbad=$((xbad+1)); xok=$((xok-1))
+        echo "✗ xray/$(basename "$f") при дозвоне: $(grep -oE "($pat).{0,90}" "$log" | head -1)"
+      fi
+      rm -f "$tmp" "$log"
+    fi
   done
   echo "Xray $("$XR" version 2>/dev/null | head -1 | awk '{print $2}'): принято $xok, отвергнуто $xbad" \
     "$([ "$xskip" -gt 0 ] && echo "· на встроенном ядре (VLESS без TLS): $xskip")"
