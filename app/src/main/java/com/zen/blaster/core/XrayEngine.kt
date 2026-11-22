@@ -515,10 +515,20 @@ object XrayEngine {
         val sni = n.sni.ifEmpty { n.addr }
         val tls = JSONObject().put("serverName", sni)
             .put("alpn", JSONArray(n.alpn.ifEmpty { "h3" }.split(",").map { it.trim() }))
+        // ПОРЯДОК МАСОК СТРОГИЙ. Xray переворачивает список (NewFinalMask:
+        // slices.Reverse) — ПОСЛЕДНЯЯ маска в JSON ближе всех к проводу. udphop
+        // (прыжки по портам) сам заводит сокеты и обязан быть ближе всех, то есть
+        // ПОСЛЕДНИМ. Было [salamander, udphop, noise] — и каждый дозвон «failed to
+        // dial to dest > incorrect index: 1 *udphop.Config» (22.11: «Bypass-hy2-AT»
+        // на живом Wi-Fi, сервер отвечал на QUIC за 147 мс, а ядро не звонило вовсе).
+        // Проверено на xray 26.11.9 на ПК: [salamander, noise, udphop] звонит.
         val masks = JSONArray()
         if (n.obfs.equals("salamander", true) && n.obfsPw.isNotEmpty())
             masks.put(JSONObject().put("type", "salamander")
                 .put("settings", JSONObject().put("password", n.obfsPw)))
+        // Аварийным нодам шум не нужен по той же причине, что и нарезка
+        // приветствия у VLESS: их сила — быть похожими на обычный трафик.
+        if (armor && !n.wl) masks.put(AwgBait.noiseMask(bait))
         // Диапазон портов, как у sing-box (см. ConfigBuilder): «20000-50000».
         val hop = n.hopPorts.split(",").mapNotNull { r ->
             val t = r.trim().replace(':', '-')
@@ -528,9 +538,6 @@ object XrayEngine {
             masks.put(JSONObject().put("type", "udphop").put("settings", JSONObject()
                 .put("mode", "intervalRemote").put("interval", "30-60")
                 .put("remotePorts", hop.joinToString(","))))
-        // Аварийным нодам шум не нужен по той же причине, что и нарезка
-        // приветствия у VLESS: их сила — быть похожими на обычный трафик.
-        if (armor && !n.wl) masks.put(AwgBait.noiseMask(bait))
         val stream = JSONObject().put("network", "hysteria")
             .put("hysteriaSettings", JSONObject().put("version", 2).put("auth", n.auth))
             .put("security", "tls").put("tlsSettings", tls)

@@ -156,7 +156,12 @@ class ConfigMatrixTest {
                 "dpi" to XrayEngine.buildConfig(n, armor = true, fp = "chrome", viaDpi = true),
                 "bait" to XrayEngine.buildConfig(n, armor = true, fp = "chrome",
                     bait = listOf("<b 0xc70000000108ce1bc3a4><c><t><r 50>")),
-            )) File(dir, "${n.name}--$mode.json").writeText(cfg.toString(2))
+            )) {
+                File(dir, "${n.name}--$mode.json").writeText(cfg.toString(2))
+                // Так этот конфиг получит модуль Xray (нарезка — в finalmask.tcp).
+                val mod = XrayEngine.toFinalmask(cfg.toString())
+                if (mod != cfg.toString()) File(dir, "${n.name}--$mode-mod.json").writeText(JSONObject(mod).toString(2))
+            }
         }
     }
 
