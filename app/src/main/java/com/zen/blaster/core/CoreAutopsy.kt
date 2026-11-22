@@ -28,7 +28,11 @@ object CoreAutopsy {
     @Volatile private var busy = false
 
     private val DIAL = Regex("dial (tcp|udp) \\[?([0-9a-fA-F.:]+?)]?:(\\d+)")
-    private val ARROW = Regex("(tcp|udp) \\[?[0-9a-fA-F.:]*]?:\\d+->\\[?([0-9a-fA-F.:]+?)]?:(\\d+)")
+    // «read tcp A->B»: A — наш конец сокета, B — другой. Нужны оба: 22.11 разбор
+    // взял B (временный порт sing-box, который звонил в Xray) за адрес, куда
+    // стучались, постучал в закрытый порт и написал «старый порт» — неправда.
+    private val ARROW = Regex("(tcp|udp) \\[?([0-9a-fA-F.:]*?)]?:(\\d+)->\\[?([0-9a-fA-F.:]+?)]?:(\\d+)")
+    private fun lo(ip: String) = ip == "127.0.0.1" || ip == "::1"
 
     // Вид беды по тексту ядра.
     fun kind(t: String): String? = when {
@@ -42,17 +46,32 @@ object CoreAutopsy {
         else -> null
     }
 
+    data class Ends(val ip: String, val port: Int, val srcIp: String, val srcPort: Int)
+
+    // dial — куда звонили; A->B — наш конец A (src) и другой конец B.
+    fun parse(text: String): Ends {
+        val dm = DIAL.find(text)
+        if (dm != null) return Ends(dm.groupValues[2], dm.groupValues[3].toIntOrNull() ?: 0, "", 0)
+        val am = ARROW.find(text) ?: return Ends("", 0, "", 0)
+        return Ends(am.groupValues[4], am.groupValues[5].toIntOrNull() ?: 0,
+            am.groupValues[2], am.groupValues[3].toIntOrNull() ?: 0)
+    }
+
     // Строка ядра — из CoreTrail.feed (уже очищенная). Дёшево: решаем и уходим.
     fun onError(text: String) {
         if (!enabled) return
         val k = kind(text) ?: return
         // «report handshake success» — не сеть, а приложение на телефоне.
         val local = text.contains("report handshake success")
-        val m = DIAL.find(text) ?: ARROW.find(text)
-        val ip = m?.groupValues?.get(2).orEmpty()
-        val port = m?.groupValues?.get(3)?.toIntOrNull() ?: 0
-        val key = if (local) "app:$k" else if (ip.isEmpty()) "noaddr:$k:" + text.replace(Regex("\\d+"), "#").take(60)
-                  else "$ip:$port:$k"
+        val (ip, port, srcIp, srcPort) = parse(text)
+        // Связка ядер внутри телефона: порты временные, ключ — по роли, а не по числу.
+        val loPair = lo(ip) && lo(srcIp)
+        val key = when {
+            local -> "app:$k"
+            loPair -> "lo:${if (srcPort == XrayEngine.port) "xray-in" else if (port == XrayEngine.port) "to-xray" else "other"}:$k"
+            ip.isEmpty() -> "noaddr:$k:" + text.replace(Regex("\\d+"), "#").take(60)
+            else -> "$ip:$port:$k"
+        }
         val now = System.currentTimeMillis()
         synchronized(this) {
             if ((seen[key] ?: 0L) > now - 600_000L || busy) return
@@ -61,7 +80,7 @@ object CoreAutopsy {
             seen[key] = now; hour.addLast(now); busy = true
         }
         Thread({
-            try { autopsy(text, k, ip, port, local) } catch (_: Throwable) {} finally { busy = false }
+            try { autopsy(text, k, ip, port, local, if (loPair) srcPort else 0) } catch (_: Throwable) {} finally { busy = false }
         }, "zen-autopsy").apply { isDaemon = true; start() }
     }
 
@@ -76,11 +95,12 @@ object CoreAutopsy {
         else -> ""
     }
 
-    private fun autopsy(text: String, k: String, ip: String, port: Int, local: Boolean) {
+    private fun autopsy(text: String, k: String, ip: String, port: Int, local: Boolean, loSrc: Int = 0) {
         val out = mutableListOf<String>()
         val d = LinkedHashMap<String, String>()
         out += "🔬 разбор ошибки ядра: «${text.take(150)}»"
-        out += "   это значит: ${says(k)}"
+        out += "   это значит: " + if (local) "TUN ответил приложению «соединено» только после дозвона, а приложение к тому " +
+            "времени уже закрыло своё соединение (отказ — от самого телефона, не из сети)" else says(k)
         d["err"] = k
         val verdict: String
         when {
@@ -95,12 +115,41 @@ object CoreAutopsy {
                 verdict = "Адреса в строке нет — разбирать линию не к чему; " +
                     (if (k == "unreachable") "в журнале рядом должна быть смена сети" else "смотри соседние строки ядра")
             }
-            ip == "127.0.0.1" || ip == "::1" -> verdict = loopback(port, k, out, d)
+            // Xray пишет про свой вход: A — его SOCKS, B — sing-box, который в него звонил.
+            loSrc > 0 && loSrc == XrayEngine.port -> verdict = xrayInbound(loSrc, port, k, out, d)
+            lo(ip) && loSrc > 0 && port != XrayEngine.port -> {
+                d["ep"] = "127.0.0.1:$loSrc->$port"
+                verdict = "Обрыв между ядрами внутри телефона (127.0.0.1:$loSrc → :$port), наружу этот сокет не ходит — " +
+                    "одна сторона закрыла соединение раньше другой; сеть и нода ни при чём"
+            }
+            lo(ip) -> verdict = loopback(port, k, out, d)
             else -> verdict = remote(ip, port, k, out, d)
         }
         out += "   #AUTOPSY " + d.entries.joinToString(" ") { "${it.key}=${it.value.replace(' ', '_')}" }
         out += "   ⇒ $verdict"
         out.forEach { Blackbox.note(it) }
+    }
+
+    // Xray жалуется на СВОЙ вход: «read tcp 127.0.0.1:<порт Xray>-><порт sing-box>:
+    // connection reset by peer / broken pipe». Это sing-box бросил соединение,
+    // которое вёл через Xray, — потому что его бросило приложение на телефоне
+    // (закрыли вкладку, ролик, переподключился мессенджер). Проверяем, что сам
+    // Xray жив и отвечает SOCKS5, и не стучимся во временный порт sing-box.
+    private fun xrayInbound(xport: Int, peer: Int, k: String, out: MutableList<String>, d: MutableMap<String, String>): String {
+        d["ep"] = "xray-in:$xport<-$peer"
+        out += "   1 127.0.0.1:$xport — SOCKS нашего Xray; :$peer — временный порт sing-box, который через него вёл соединение"
+        out += "   2 Xray: процесс ${if (XrayEngine.running) "жив" else "НЕ жив"}" +
+            (if (XrayEngine.respawning) ", прямо сейчас перезапускается" else "")
+        d["xray"] = if (XrayEngine.running) "alive" else "dead"
+        val code = LineProbe.exchangeFor("127.0.0.1", xport, byteArrayOf(5, 2, 0, 2),
+            "SOCKS5 приветствие", out, "   3 SOCKS")
+        d["socks"] = code
+        return if (code.startsWith("junk05"))
+            "Xray жив и отвечает SOCKS5 как положено. Соединение со своей стороны закрыл sing-box — значит, его бросило " +
+                "приложение на телефоне (${if (k == "pipe") "Xray ещё писал ответ" else "сбросило посреди потока"}). " +
+                "Не сеть и не нода — обычный уход приложения"
+        else "Xray на своём порту SOCKS не отвечает ($code) — sing-box рвал соединения, потому что Xray завис или упал; " +
+            "сторож перезапустит Xray"
     }
 
     // Наш Xray: SOCKS5 «какие способы входа?» — 05 02 00 02, ответ 05 xx.
