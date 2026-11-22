@@ -66,6 +66,6 @@ if [ -x "$XR" ]; then
     fi
   done
   echo "Xray $("$XR" version 2>/dev/null | head -1 | awk '{print $2}'): принято $xok, отвергнуто $xbad" \
-    "$([ "$xskip" -gt 0 ] && echo "· на встроенном ядре (VLESS без TLS): $xskip")"
+    "$([ "$xskip" -gt 0 ] && echo "· модулю не отдаются (VLESS без TLS, вид для встроенного ядра): $xskip")"
 fi
 [ $bad -eq 0 ] && [ $xbad -eq 0 ]
