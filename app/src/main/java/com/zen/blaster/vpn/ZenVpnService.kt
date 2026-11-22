@@ -1381,12 +1381,14 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // байта» с выводом «канал жив». Теперь приём вырос, если хоть одно
         // соединение получило байты с прошлого опроса (новое — с байтами).
         var txUp = false; var rxUp = false
+        var proxied = 0; var mute = 0       // через прокси всего; немых — ушло, не пришло ничего
         val cur = HashMap<String, Pair<Long, Long>>()
         for (i in 0 until arr.length()) {
             val c = arr.optJSONObject(i) ?: continue
             if (!viaProxy(c, tag)) continue
             val id = c.optString("id"); val up = c.optLong("upload"); val dn = c.optLong("download")
             cur[id] = up to dn
+            proxied++; if (up > 0 && dn == 0L) mute++
             val was = connBytes[id]
             if (up > (was?.first ?: 0L)) txUp = true
             if (dn > (was?.second ?: 0L)) rxUp = true
@@ -1399,7 +1401,12 @@ class ZenVpnService : VpnService(), PlatformInterface {
         if (txUp) txGrewAt = now
         if (rxUp) rxGrewAt = now
         val rxIdle = now - rxGrewAt
-        if (now - txGrewAt < 3_000L && rxIdle >= 15_000L && now - lastFlowDump > 180_000L) {
+        // 22.11: и по соединениям тревога всё равно звенела 5 раз за 25 мин на живом
+        // Wi-Fi — фоновые приложения шлют пинги без ответа по 15–20 с, это норма
+        // («немых 0», получено 544 КБ). Настоящий односторонний обрыв глушит
+        // многие соединения сразу: ждём хотя бы двух немых и не меньше трети.
+        if (now - txGrewAt < 3_000L && rxIdle >= 20_000L && mute >= 2 && mute * 3 >= proxied &&
+                now - lastFlowDump > 180_000L) {
             lastFlowDump = now
             flowDump(o, tag, "отдаём, а в ответ ни байта ${rxIdle / 1000} с")
         }
