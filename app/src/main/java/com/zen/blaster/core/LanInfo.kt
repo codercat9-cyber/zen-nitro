@@ -33,7 +33,8 @@ object LanInfo {
     } catch (_: Throwable) { emptyList() }
 
     private fun kindOf(name: String): String = when {
-        name.startsWith("rndis") || name.startsWith("usb") -> "раздача по USB"
+        // Android 11+ раздаёт по USB через NCM — интерфейс ncm0.
+        name.startsWith("rndis") || name.startsWith("usb") || name.startsWith("ncm") -> "раздача по USB"
         name.startsWith("ap") || name.startsWith("swlan")  -> "раздача по Wi-Fi"
         name.startsWith("wlan")  -> "Wi-Fi"
         name.startsWith("rmnet") || name.startsWith("ccmni") -> "мобильная сеть"
