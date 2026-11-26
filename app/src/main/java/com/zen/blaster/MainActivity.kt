@@ -724,7 +724,15 @@ class MainActivity : ComponentActivity() {
                 .padding(horizontal = 12.dp, vertical = 6.dp))
     }
 
-    override fun onNewIntent(i: Intent) { super.onNewIntent(i); handleImportIntent(i) }
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        // Перенос из второй версии Zen: перечитать подписки и профили Amnezia.
+        if (i.getBooleanExtra(TransferActivity.RELOAD, false)) {
+            awgProfiles.clear(); awgProfiles.addAll(prefs.awgProfiles())
+            loadServers(); return
+        }
+        handleImportIntent(i)
+    }
 
     // Возврат в приложение (из шторки, из недавних, после сворачивания) должен
     // показывать РЕАЛЬНОЕ состояние туннеля, а не то, что осталось в памяти.
@@ -2695,6 +2703,18 @@ class MainActivity : ComponentActivity() {
             modifier = if (center) Modifier.fillMaxWidth().padding(top = 2.dp) else Modifier)
     }
 
+    private fun sendTransfer() {
+        try {
+            startActivity(Intent().setClassName(com.zen.blaster.core.Transfer.target, "com.zen.blaster.TransferActivity")
+                .putExtra(com.zen.blaster.core.Transfer.EXTRA, com.zen.blaster.core.Transfer.export(prefs)))
+            log("📦 Отправил подписки и профили в ${com.zen.blaster.core.Transfer.targetName}")
+        } catch (_: android.content.ActivityNotFoundException) {
+            toast("${com.zen.blaster.core.Transfer.targetName.replaceFirstChar { it.uppercase() }} не установлена")
+        } catch (t: SecurityException) {
+            toast("Перенос не разрешён: другая подпись приложения")
+        }
+    }
+
     private fun switchTunnelMode(k: String) {
         if (tunMode.value == k && prefs.tunnelMode == k) return
         tunMode.value = k; prefs.tunnelMode = k; useProxy.value = k == "proxy"
@@ -3966,6 +3986,16 @@ class MainActivity : ComponentActivity() {
             SetCard(Icons.Outlined.Bolt, "Ядро туннеля", "sing-box + Xray или Amnezia", startOpen = true) { EngineSection() }
 
             SetGroup("СЕРВЕРЫ")
+            // Перенос между обычной и стелс-версией (core/Transfer): у стелс-версии свои,
+            // пустые данные — «куда пропали все мои ноды» (26.11).
+            SetCard(Icons.Outlined.Hub, "Перенос в ${com.zen.blaster.core.Transfer.targetName}",
+                "подписки, профили Amnezia и настройки — одним нажатием") {
+                Text("📦 Перенести всё в ${com.zen.blaster.core.Transfer.targetName}", color = ZenCyan, fontSize = 14.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { sendTransfer() }.padding(vertical = 10.dp))
+                Text("Вторая версия Zen — отдельное приложение со своими данными. Перенос добавит ей ваши подписки " +
+                    "и профили Amnezia (что там уже есть — останется). Принять может только Zen с той же подписью.",
+                    color = ZenGray, fontSize = 11.sp)
+            }
             SetCard(Icons.Outlined.Hub, "Выбор сервера", "ноды по подпискам, нажми — выбрать") {
             // Тот же принцип, что и в нижнем списке: сперва подписка, под ней
             // её серверы. Иначе сотня нод сливается в кашу.
