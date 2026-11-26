@@ -165,6 +165,18 @@ class ConfigMatrixTest {
         }
     }
 
+    // Туннель для ПК через телефон-модем (PcTunnel, 26.11.2026): sing-box на ПК
+    // с TUN, весь трафик — в прокси раздачи Zen. Пароль вписан, сам телефон — напрямую.
+    @Test fun pcTunnel() {
+        val cfg = PcTunnel.config("192.168.42.129", 2080, "zen", "pw12345678")
+        val o = JSONObject(cfg)
+        val socks = o.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("pw12345678", socks.getString("password"))
+        assertEquals("zen", o.getJSONObject("route").getString("final"))
+        assertTrue(o.getJSONObject("route").getJSONArray("rules").toString().contains("192.168.42.129/32"))
+        save("pc-tunnel", cfg)
+    }
+
     // Конфиг, сохранённый версией 3.4 под ядро 1.11: так он лежит в
     // prefs.lastConfig у всех, кто обновится, и его поднимают плитка и
     // always-on. После перевода ядро 1.14 обязано его принять.

@@ -4452,7 +4452,7 @@ class MainActivity : ComponentActivity() {
 
             // ---------- РАЗДАЧА НА КОМПЬЮТЕР ----------
             }
-            SetCard(Icons.Outlined.Computer, "Раздача на компьютер", "прокси по Wi-Fi с паролем") {
+            SetCard(Icons.Outlined.Computer, "Раздача на компьютер", "прокси и туннель по USB-модему и Wi-Fi, с паролем") {
             var lan by remember { mutableStateOf(prefs.lanProxy) }
             ToggleRow("Пускать в прокси из локальной сети", lan) {
                 lan = it
@@ -4496,6 +4496,25 @@ class MainActivity : ComponentActivity() {
                             toast("Скопировано")
                         })
                 }
+                // ТУННЕЛЬ ДЛЯ ПК ЦЕЛИКОМ (26.11): раздачу Android пускает мимо VPN, поэтому
+                // туннель поднимает сам компьютер — sing-box с TUN, весь трафик в этот прокси
+                // (core/PcTunnel). Конфиг — через «Поделиться» и файлом в папке приложения.
+                Text("🖥 Туннель для ПК целиком — конфиг sing-box", color = ZenCyan, fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(8.dp)).clickable {
+                        val ip = com.zen.blaster.core.PcTunnel.phoneIp()
+                        if (ip.isEmpty()) { toast("Включите режим модема (USB или Wi-Fi)"); return@clickable }
+                        val cfg = com.zen.blaster.core.PcTunnel.config(ip, Prefs.PROXY_PORT, prefs.lanUser, prefs.ensureLanPass())
+                        try { java.io.File(getExternalFilesDir(null), "zen-pc.json").writeText(cfg) } catch (_: Throwable) {}
+                        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "zen-pc.json").putExtra(Intent.EXTRA_TEXT, cfg),
+                            "Конфиг туннеля для ПК"))
+                        log("🖥 Конфиг туннеля для ПК: прокси $ip:${Prefs.PROXY_PORT}, файл zen-pc.json в папке приложения")
+                    }.padding(vertical = 6.dp))
+                Text("Сохраните как zen-pc.json на компьютере и запустите sing-box: Linux — " +
+                    "sudo sing-box run -c zen-pc.json, Windows — sing-box.exe run -c zen-pc.json от " +
+                    "администратора. Весь компьютер пойдёт через туннель телефона по кабелю — без " +
+                    "настройки прокси в каждой программе. Файл также лежит в папке Android/data приложения.",
+                    color = ZenGray, fontSize = 11.sp)
                 Text(
                     "Телефон в режиме модема раздаёт интернет, а компьютер ходит через этот " +
                     "прокси — и попадает в туннель вместе с телефоном. Хотите на компьютере " +
