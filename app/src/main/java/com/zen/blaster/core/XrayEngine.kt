@@ -41,6 +41,15 @@ object XrayEngine {
     @Volatile var fragOn = true
     // Маскировка от ИИ-фильтра и память — из Prefs.applyTuning.
     @Volatile var antiMl = true
+    // ПЕРЕБРОС ПОТОКА ПРОТИВ ИИ-ФИЛЬТРА ТСПУ (24.11.2026). «Охотник» 22–24.11:
+    // на Tele2 решение по одному и тому же ClientHello вероятностное (🎲), а
+    // любимый вердикт — ТИШИНА (13–18 из 21 круга): пакеты съедены, TCP на
+    // телефоне ждёт минутами, приложение висит. TCP_USER_TIMEOUT: данные без
+    // подтверждения дольше REROLL_MS — ядро рвёт соединение само, приложение
+    // тут же открывает новое: новый поток, новый бросок её «костей».
+    // Мёртвые простаивающие соединения (keepalive без ответа) умирают так же быстро.
+    @Volatile var reroll = true
+    const val REROLL_MS = 12_000
     @Volatile var memLimitMb = 0
     @Volatile var gogc = 100
     @Volatile var allowHeavy = false
@@ -653,6 +662,7 @@ object XrayEngine {
             val sec = st.optString("security", "none").lowercase()
             if (net in setOf("kcp", "mkcp", "quic") || sec == "none") continue
             val so = st.optJSONObject("sockopt") ?: JSONObject().also { st.put("sockopt", it) }
+            if (reroll && !so.has("tcpUserTimeout")) so.put("tcpUserTimeout", REROLL_MS)
             if (fragOn && !(antiMl && sec == "reality") && so.optString("dialerProxy").isEmpty()) {
                 so.put("dialerProxy", FRAG_TAG); needFrag = true }
         }
@@ -885,6 +895,7 @@ object XrayEngine {
             // сами по себе приметы обходчика, их классификатор и выучит.
             if (fragOn && !(antiMl && n.pbk.isNotEmpty())) sockopt.put("dialerProxy", FRAG_TAG)
         }
+        if (reroll) sockopt.put("tcpUserTimeout", REROLL_MS)
         if (sockopt.length() > 0) stream.put("sockopt", sockopt)
 
         // Не "none" наглухо: ноды с VLESS Encryption присылают свой длинный ключ,
@@ -954,6 +965,7 @@ object XrayEngine {
                     .put("noises", JSONArray()
                         .put(JSONObject().put("type", "rand").put("packet", "10-20").put("delay", "10-16"))))
                 .put("streamSettings", JSONObject().put("sockopt", JSONObject()
+                    .apply { if (reroll) put("tcpUserTimeout", REROLL_MS) }
                     .put("tcpKeepAliveIdle", ConfigBuilder.keepAlive().first).put("tcpKeepAliveInterval", ConfigBuilder.keepAlive().second))))
 
         return JSONObject()

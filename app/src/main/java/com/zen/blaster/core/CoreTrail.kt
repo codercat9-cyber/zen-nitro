@@ -35,7 +35,7 @@ object CoreTrail {
     // приложения, ×200 за ночь) и «failed to handle UDP input … closed pipe» (Xray
     // закрыл UDP-сессию, ×588) — не беды, а шум; они вытесняли из следа настоящие.
     private val MUTE = Regex("(?i)use of closed network connection|context canceled|Connection closed immediately|deprecated|" +
-        "endpoint not connected|failed to handle UDP input")
+        "endpoint not connected|failed to handle UDP input")   // то же, что CoreNoise
 
     @Synchronized fun reset() { hits.clear(); dials.clear(); opened.clear() }
 

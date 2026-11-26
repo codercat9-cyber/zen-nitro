@@ -46,6 +46,11 @@ open class ZenAwgService : VpnService() {
         const val B_DOWN = "down"
         const val B_HANDSHAKE = "handshake"
         const val B_PING = "ping"
+        const val B_EXIT_PLACE = "exitPlace"
+        const val B_EXIT_IP = "exitIp"
+        // Привязка из главного процесса: вывести его сокет мимо туннеля (см. protectBinder).
+        const val ACTION_PROTECT = "com.zen.blaster.AWG_PROTECT"
+        const val TX_PROTECT = 1
 
         private const val CHANNEL = "zen_awg"
         private const val NOTIF_ID = 2
@@ -59,6 +64,32 @@ open class ZenAwgService : VpnService() {
                 ctx.startService(Intent(ctx, ZenAwgLegacyService::class.java).apply { action = ACTION_STOP })
         }
     }
+
+    // PROTECT ДЛЯ ГЛАВНОГО ПРОЦЕССА (22–24.11.2026).
+    //
+    // Ядро Amnezia живёт в процессе :awg, а пинги нод, подписки, проверки сети —
+    // в главном. protect() есть только у службы VPN, и под Amnezia главный процесс
+    // выйти мимо туннеля не мог: привязка к сети оператора изнутри своего же VPN —
+    // EPERM. Его сокеты шли в туннель: пинги нод мерили путь через сервер AWG
+    // или пропадали, «встряска радио» писала «сеть оператора сама молчит», когда
+    // молчал туннель (журнал 23–24.11 — 17 раз). Теперь главный процесс отдаёт
+    // сюда копию дескриптора сокета (ParcelFileDescriptor через binder), служба
+    // зовёт protect(fd) — метка ставится на сам сокет, общий для обоих процессов.
+    // Только своему приложению: чужой UID отвергаем.
+    private val protectBinder = object : android.os.Binder() {
+        override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
+            if (code != TX_PROTECT) return super.onTransact(code, data, reply, flags)
+            if (android.os.Binder.getCallingUid() != android.os.Process.myUid()) { reply?.writeInt(0); return true }
+            val pfd = try { data.readFileDescriptor() } catch (_: Throwable) { null }
+            val ok = try { pfd != null && protect(pfd.fd) } catch (_: Throwable) { false }
+            try { pfd?.close() } catch (_: Throwable) {}
+            reply?.writeInt(if (ok) 1 else 0)
+            return true
+        }
+    }
+
+    override fun onBind(intent: Intent?): android.os.IBinder? =
+        if (intent?.action == ACTION_PROTECT) protectBinder else super.onBind(intent)
 
     private var tunFd: ParcelFileDescriptor? = null
     @Volatile private var statsRunning = false
@@ -77,6 +108,10 @@ open class ZenAwgService : VpnService() {
         // Resolver — в этом процессе его тоже надо привязать к контексту,
         // иначе physical() всегда пуст и встряска молча не срабатывает.
         Resolver.attach(this)
+        // Свои служебные сокеты этого процесса (встряска радио, разбор линии,
+        // проверка сети) — мимо туннеля, как у службы sing-box.
+        com.zen.blaster.core.Bypass.protector = { s -> protect(s) }
+        com.zen.blaster.core.Bypass.protectorUdp = { s -> protect(s) }
         if (intent?.action == ACTION_STOP) { stop(); return START_NOT_STICKY }
         val prefs = com.zen.blaster.core.Prefs(this)
         val json = intent?.getStringExtra(EXTRA_PROFILE) ?: prefs.lastAwg
@@ -170,6 +205,8 @@ open class ZenAwgService : VpnService() {
             // ParcelFileDescriptor закроет его у нас под ногами.
             val fd = pfd.detachFd()
             val uapi = AmneziaCore.buildUapi(p, ip, legacyCore)
+            if (AmneziaCore.lastFix.isNotEmpty()) say(log = "🔧 Конфиг Amnezia: ${AmneziaCore.lastFix}")
+            serverIp = ip
             say(stage = "Устанавливаю соединение…")
             val h = AmneziaCore.up("zen0", fd, uapi)
             if (h < 0) {
@@ -187,6 +224,8 @@ open class ZenAwgService : VpnService() {
             for (s in AmneziaCore.sockets()) protect(s)
 
             if (!waitHandshake()) {
+                // Разбор линии — пока туннель ещё стоит и protect работает.
+                probeLine(p, ip, "рукопожатие не прошло")
                 if (!legacyCore && p.legacyCapable()) {
                     handOverToLegacy(json); return
                 }
@@ -201,6 +240,7 @@ open class ZenAwgService : VpnService() {
             if (legacyCore) com.zen.blaster.core.Prefs(this).awgLegacyRunning = true
             say(connected = true, stage = "")
             startStats()
+            askWhereWeAre(p)
             updateNotif(null)
         } catch (t: Throwable) {
             fail(t.message ?: "ошибка ядра")
@@ -245,9 +285,72 @@ open class ZenAwgService : VpnService() {
             val (rx, _) = AmneziaCore.traffic()
             if (rx > 0) return true
             if (i % 5 == 0) say(stage = "Жду ответа сервера… (${i / 5}/6)")
+            // РУКОПОЖАТИЯ НЕТ 5 С — НОВЫЙ ИСХОДНЫЙ ПОРТ, НЕ ДОЖИДАЯСЬ ПРОВАЛА.
+            // Журнал 23–24.11, Tele2: первая попытка — «не ответил за 15 с», вторая
+            // через полминуты — рукопожатие за 2–4 с. Фильтр держится за конкретный
+            // UDP-поток (адрес+порт): новый порт для него — новый поток.
+            if (i == 10 || i == 20) try {
+                if (AmneziaCore.rebind()) {
+                    for (s in AmneziaCore.sockets()) protect(s)
+                    say(log = "🔀 Рукопожатия нет ${i / 2} с — шлю с нового порта")
+                }
+            } catch (_: Throwable) {}
             Thread.sleep(500)
         }
         return false
+    }
+
+    // РАЗБОР ЛИНИИ ДО СЕРВЕРА AWG — по байтам, мимо туннеля (Bypass с protect):
+    // жив ли UDP вообще (QUIC до ya.ru), жив ли сам хост по TCP, жива ли сеть
+    // (NetCheck всеми путями). Ответить на чужой пакет сервер AWG не обязан —
+    // поэтому вывод о сервере только вместе с контролями. Не чаще раза в 2 мин.
+    @Volatile private var serverIp = ""
+
+    // ВЫХОД — КАК У sing-box: где нас видит интернет. У Amnezia строки «🌍 вышла
+    // в …» не было вовсе, и на главной вместо места и адреса — пусто. Обычный
+    // сокет этого процесса идёт через туннель AWG — им и спрашиваем.
+    private fun askWhereWeAre(p: AwgProfile) {
+        kotlin.concurrent.thread(name = "awg-where", isDaemon = true) {
+            Thread.sleep(800)
+            if (!statsRunning) return@thread
+            val w = com.zen.blaster.core.LocalProbe.where(viaTunnel = false) ?: return@thread
+            if (!statsRunning) return@thread
+            val i = Intent(BROADCAST).setPackage(packageName)
+                .putExtra(B_EXIT_PLACE, w.short()).putExtra(B_EXIT_IP, w.ip)
+            try { sendBroadcast(i) } catch (_: Throwable) {}
+            say(log = "🌍 Фактический выход: ${w.short()} · ${w.ip}" + (if (w.isp.isNotEmpty()) " · ${w.isp}" else ""))
+            com.zen.blaster.core.Blackbox.note("🌍 «${p.name}» вышла в ${w.short()} (${w.ip})")
+        }
+    }
+    @Volatile private var lastLineProbe = 0L
+    private fun probeLine(p: AwgProfile, ip: String, why: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastLineProbe < 120_000L) return
+        lastLineProbe = now
+        kotlin.concurrent.thread(name = "awg-lineprobe", isDaemon = true) {
+            try {
+                val r = com.zen.blaster.core.LineProbe.runRaw(ip, p.port, "", udp = true, tls = false)
+                com.zen.blaster.core.Blackbox.note("🩺 $why — разбор линии до «${p.name}» $ip:${p.port} · " +
+                    com.zen.blaster.core.NetInfo.line(this))
+                r.lines.forEach { com.zen.blaster.core.Blackbox.note("   $it") }
+                com.zen.blaster.core.Blackbox.note("   ⇒ ${r.verdict}")
+                say(log = "🩺 $why: ${r.verdict}")
+                if (r.kind == com.zen.blaster.core.LineProbe.Kind.NET) reportStall()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    // СОТОВАЯ ЗАВИСЛА: значок 5G есть, а не ходит ничего ни одним путём. Говорим
+    // Android, что эта сеть (именно физическая, не наш VPN) не возит, — он её
+    // перепроверит и, если правда зависла, сам пересоберёт передачу данных (то,
+    // что вручную делают «режимом полёта»). Не чаще раза в 3 мин.
+    @Volatile private var lastStall = 0L
+    private fun reportStall() {
+        val now = System.currentTimeMillis()
+        if (now - lastStall < 180_000L) return
+        lastStall = now
+        val n = com.zen.blaster.core.NetCheck.reportStall(this)
+        if (n.isNotEmpty()) say(log = "📡 Сообщил Android, что $n не возит — пусть пересоберёт передачу данных")
     }
 
     // ПИНГ ЧЕРЕЗ ТУННЕЛЬ.
@@ -307,6 +410,10 @@ open class ZenAwgService : VpnService() {
                 } else {
                     misses++
                     if (misses == 1) com.zen.blaster.core.RadioKick.kick(this, "Amnezia молчит") { say(log = it) }
+                    // Второй провал подряд — разбор по байтам: UDP вообще жив? хост жив?
+                    // сеть жива всеми путями? (сеть мертва — заодно просим Android
+                    // пересобрать сотовую передачу данных, см. reportStall).
+                    if (misses == 2) profile?.let { pr -> if (serverIp.isNotEmpty()) probeLine(pr, serverIp, "канал Amnezia молчит") }
                     if (misses == 2 || (misses > 2 && (misses - 2) % 3 == 0))
                         renewPort("канал молчит ~${misses * 20} с")
                     if (misses == 3) {

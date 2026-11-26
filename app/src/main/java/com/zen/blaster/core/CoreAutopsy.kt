@@ -60,14 +60,22 @@ object CoreAutopsy {
     // Строка ядра — из CoreTrail.feed (уже очищенная). Дёшево: решаем и уходим.
     fun onError(text: String) {
         if (!enabled) return
+        // Свои строки клиента («⚠️ Прогрев Xray не прошёл…») — не ядро: их не разбираем.
+        if (text.startsWith("⚠️") || text.startsWith("✅") || text.startsWith("🔬")) return
         val k = kind(text) ?: return
         // «report handshake success» — не сеть, а приложение на телефоне.
         val local = text.contains("report handshake success")
+        // «open connection to сайт using outbound/…[proxy]: deadline» — сайт ни при чём:
+        // это туннель не доставил вовремя. Сайт мимо туннеля не простукиваем.
+        // Есть «dial tcp сервер» — это уже сам сервер ноды, его разбираем как обычно.
+        val viaProxy = Regex("using outbound/[^\\[ ]*\\[proxy\\]").containsMatchIn(text) &&
+            !DIAL.containsMatchIn(text)
         val (ip, port, srcIp, srcPort) = parse(text)
         // Связка ядер внутри телефона: порты временные, ключ — по роли, а не по числу.
         val loPair = lo(ip) && lo(srcIp)
         val key = when {
             local -> "app:$k"
+            viaProxy -> "proxy:$k"
             loPair -> "lo:${if (srcPort == XrayEngine.port) "xray-in" else if (port == XrayEngine.port) "to-xray" else "other"}:$k"
             ip.isEmpty() -> "noaddr:$k:" + text.replace(Regex("\\d+"), "#").take(60)
             else -> "$ip:$port:$k"
@@ -80,7 +88,7 @@ object CoreAutopsy {
             seen[key] = now; hour.addLast(now); busy = true
         }
         Thread({
-            try { autopsy(text, k, ip, port, local, if (loPair) srcPort else 0) } catch (_: Throwable) {} finally { busy = false }
+            try { autopsy(text, k, ip, port, local, if (loPair) srcPort else 0, viaProxy) } catch (_: Throwable) {} finally { busy = false }
         }, "zen-autopsy").apply { isDaemon = true; start() }
     }
 
@@ -95,7 +103,8 @@ object CoreAutopsy {
         else -> ""
     }
 
-    private fun autopsy(text: String, k: String, ip: String, port: Int, local: Boolean, loSrc: Int = 0) {
+    private fun autopsy(text: String, k: String, ip: String, port: Int, local: Boolean, loSrc: Int = 0,
+                        viaProxy: Boolean = false) {
         val out = mutableListOf<String>()
         val d = LinkedHashMap<String, String>()
         out += "🔬 разбор ошибки ядра: «${text.take(150)}»"
@@ -109,6 +118,12 @@ object CoreAutopsy {
                 verdict = "Это не сеть: приложение на телефоне бросило соединение раньше, чем ядро дозвонилось " +
                     "до сайта (TUN отвечает приложению только после дозвона). Дозвон шёл дольше, чем приложение ждёт — " +
                     "смотри дозвоны до сервера в следе ядра"
+            }
+            viaProxy -> {
+                d["ep"] = "proxy"
+                verdict = "Это не сайт: соединение к нему шло ЧЕРЕЗ ТУННЕЛЬ и не открылось вовремя — " +
+                    "не доставила нода (сервер не ответил, канал до него глушат или он перегружен). " +
+                    "Разбор линии до ноды делает сторож канала, если тишина затянется"
             }
             ip.isEmpty() -> {
                 d["ep"] = "-"

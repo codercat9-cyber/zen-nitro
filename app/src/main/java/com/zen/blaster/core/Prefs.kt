@@ -117,6 +117,7 @@ class Prefs(context: Context) {
         ConfigBuilder.antiMl = antiMl
         XrayEngine.antiMl = antiMl
         ConfigBuilder.adBlock = adBlock
+        ConfigBuilder.fakeIp = fakeIp
         ConfigBuilder.userBlock = lines(routeBlock)
         ConfigBuilder.userProxy = lines(routeProxy)
         ConfigBuilder.userDirect = lines(routeDirect)
@@ -136,6 +137,15 @@ class Prefs(context: Context) {
 
     // МАРШРУТИЗАЦИЯ: свои списки — по строке на домен или адрес/подсеть,
     // после # — комментарий. Порядок правил: блок → через туннель → напрямую.
+    // БЫСТРЫЙ DNS (Fake-IP): имени, которое идёт через туннель, отвечаем сразу
+    // подставным адресом, а настоящий разрешает сервер. ПО УМОЛЧАНИЮ ВЫКЛ: замер
+    // 24.11 (Xiaomi, Wi-Fi, «Каскад France», 4 прогона по 12 популярных сайтов) —
+    // с ним до первого байта 657 мс, без него 505: DNS популярных имён через
+    // туннель и так 30–40 мс, а резолвер на сервере провайдера медленнее. Помогает,
+    // когда DNS через туннель медленный (редкие имена — 180 мс). См. ConfigBuilder.fakeIp.
+    var fakeIp: Boolean
+        get() = sp.getBoolean("fakeIp", false)
+        set(v) = sp.edit().putBoolean("fakeIp", v).apply()
     var adBlock: Boolean
         get() = sp.getBoolean("adBlock", true)
         set(v) = sp.edit().putBoolean("adBlock", v).apply()

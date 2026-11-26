@@ -128,10 +128,22 @@ object AmneziaCore {
     //  Каждому ядру — только то, что оно понимает: на незнакомый ключ ядро
     //  отвечает отказом целиком («invalid UAPI device key»), и туннель не
     //  поднимается вовсе.
+    // Что поправили в конфиге при сборке UAPI (пусто — ничего); пишет служба в журнал.
+    @Volatile var lastFix = ""
+
     fun buildUapi(p: AwgProfile, resolvedHost: String? = null, legacyCore: Boolean = legacy): String = buildString {
+        lastFix = ""
         append("private_key=").append(hex(p.privateKey)).append('\n')
         append("listen_port=").append(p.listenPort).append('\n')
-        for ((k, v) in p.junk) {
+        // jmin > jmax: старые ядра молча переполняли размер мусорного пакета, AWG
+        // v3.1.20261116 такой конфиг отвергает целиком («reject jmin > jmax», находка
+        // исследователей, ноябрь 2026). Конфиги провайдеров с перепутанной парой
+        // встречаются — меняем местами, смысл тот же: размер в этих пределах.
+        val jmin = p.junk["jmin"]?.trim()?.toIntOrNull(); val jmax = p.junk["jmax"]?.trim()?.toIntOrNull()
+        val swap = jmin != null && jmax != null && jmin > jmax
+        if (swap) lastFix = "jmin $jmin > jmax $jmax — поменял местами (новое ядро иначе не примет конфиг)"
+        for ((k, v0) in p.junk) {
+            val v = when { swap && k == "jmin" -> jmax.toString(); swap && k == "jmax" -> jmin.toString(); else -> v0 }
             val line = uapiLine(k, v, legacyCore) ?: continue
             append(line).append('\n')
         }
