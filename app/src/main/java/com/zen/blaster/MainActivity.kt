@@ -176,6 +176,8 @@ class MainActivity : ComponentActivity() {
     // Если без подмены она встанет, человек должен об этом узнать: значит
     // режим подмены ей мешает, и держать его включённым незачем.
     private var frontFailedFor = ""
+    // Текущая попытка идёт с подменой имени: (ключ ноды, её примета, номер попытки).
+    @Volatile private var frontTry: Triple<String, String, Int>? = null
     // Нода, которую модуль Xray не поднял и которую мы уже пробуем встроенным.
     private var moduleFailedFor = ""
 
@@ -821,6 +823,26 @@ class MainActivity : ComponentActivity() {
     // вне его — только жалобы (см. Blackbox).
     private fun log(msg: String) {
         logLines.add(msg); if (logLines.size > 300) logLines.removeAt(0)
+        // ПОДМЕНА ИМЕНИ НЕ ПРИНЯТА — СРАЗУ, А НЕ С ТРЕТЬЕЙ ПОПЫТКИ (26.11.2026).
+        // 24.11 XHTTP-нода «AI🤖» дважды падала с подменой на sun9-1.userapi.com
+        // («peer cert is invalid»: сервер показал свой сертификат, а не VK) и
+        // встала только третьей попыткой, без подмены. Ядро говорит это в первую
+        // же секунду — запоминаем ноду и сразу пробуем с её собственным именем.
+        frontTry?.let { (key, trait, gen) ->
+            if (gen == connectAttempt && connState.intValue != 2 &&
+                (msg.contains("peer cert is invalid") || msg.contains("certificate is valid for"))) {
+                frontTry = null
+                prefs.rememberFrontHostile(trait)
+                frontFailedFor = key
+                logLines.add("⚡ Сервер не принимает подменённое имя (сертификат свой) — сразу пробую с родным именем, подмену этой ноде больше не предлагаю")
+                com.zen.blaster.core.Blackbox.note("⚡ подмена имени отвергнута сервером (peer cert) — сразу без подмены, нода запомнена")
+                lifecycleScope.launch {
+                    stopTunnel(); kotlinx.coroutines.delay(900)
+                    connState.intValue = 1
+                    toggleConnect(force = true, noFront = true)
+                }
+            }
+        }
         // Вывод ядер сюда тоже приходит, но в журнал его пишет сам сервис —
         // отфильтрованным и без терминальной раскраски. Иначе каждая строка
         // ложилась бы в файл дважды.
@@ -1709,6 +1731,8 @@ class MainActivity : ComponentActivity() {
             prefs.whitelistMode -> prefs.whitelistDomain.trim()
             else -> ""
         }
+        // Попытка с подменой имени: по ней сторож ядра (log) ловит «peer cert is invalid».
+        frontTry = if (front.isNotEmpty() && n != null) Triple(keyOf(n), traitKey(n), connectAttempt + 1) else null
         // Пускать ли ноду через ByeDPI. Это две независимые функции, и связка
         // помогает не всем: ByeDPI режет приветствие на куски, а часть серверов
         // (и почти всё, что стоит за CDN) на такое приветствие просто не

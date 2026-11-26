@@ -173,13 +173,18 @@ object Updater {
     // APK собираются на каждую архитектуру отдельно (иначе три ядра мёртвым
     // грузом). Берём тот, что подходит ИМЕННО этому телефону, а universal —
     // только как последнее средство.
+    // Стелс-сборка (другое имя пакета) берёт ТОЛЬКО свои ключи «<abi>-stealth»: обычный
+    // APK встал бы ей вторым приложением com.zen.nitro, а не обновлением. Сервер
+    // отдаёт любые ключи набора apk, обычные клиенты ищут точное имя ABI — «-stealth»
+    // им не мешает.
     private fun pickApk(apk: JSONObject?): String {
         if (apk == null) return ""
+        val sfx = if (com.zen.blaster.BuildConfig.STEALTH) "-stealth" else ""
         for (abi in Build.SUPPORTED_ABIS) {
-            val u = apk.optString(abi, "")
+            val u = apk.optString(abi + sfx, "")
             if (u.isNotEmpty()) return u
         }
-        return apk.optString("universal", "")
+        return apk.optString("universal$sfx", "")
     }
 
     // ------------------------------------------------------------ гео-правила

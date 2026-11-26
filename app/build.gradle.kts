@@ -14,11 +14,18 @@ android {
         // Видимая система имени. Пакет Kotlin (namespace) НЕ трогаем:
         // в libwg.so зашиты символы Java_com_zen_blaster_core_AmneziaCore_*,
         // переименование пакета оторвало бы ядро Amnezia.
-        applicationId = "com.zen.nitro"
+        // СТЕЛС-СБОРКА (-Pstealth, 26.11.2026): то же приложение, та же иконка и то же
+        // название, но другое ИМЯ ПАКЕТА. Российские приложения ищут установленные
+        // VPN по имени пакета (com.zen.nitro попадёт в их списки) — под другим
+        // именем их проверка Zen не видит. Обновляется из своего набора APK
+        // (ключи «<abi>-stealth» в zen.json), обычный Zen себе не ставит. См. tools/build-stealth.sh.
+        val stealth = project.hasProperty("stealth")
+        applicationId = if (stealth) "com.lumen.pad" else "com.zen.nitro"
+        buildConfigField("boolean", "STEALTH", stealth.toString())
         minSdk = 24                 // Android 7.0 (VpnService + современные протоколы)
         targetSdk = 34
-        versionCode = 44
-        versionName = "3.9.2"
+        versionCode = 45
+        versionName = "3.9.3"
         // Ядро sing-box (libbox.aar) — нативные .so под эти ABI.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
