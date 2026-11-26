@@ -18,7 +18,8 @@ cd "$(dirname "$0")/.."
 
 free_mb=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 if [ "$free_mb" -lt 3000 ]; then echo "Свободно $free_mb МБ — меньше 3 ГБ, не собираю"; exit 1; fi
-if pgrep -f "[G]radleWrapperMain" >/dev/null; then echo "Идёт другая сборка Gradle — подождите"; exit 1; fi
+# Именно JVM сборки: в командах чужих циклов ожидания тоже бывает это слово.
+if pgrep -f "java.*[G]radleWrapperMain" >/dev/null; then echo "Идёт другая сборка Gradle — подождите"; exit 1; fi
 
 REL=app/build/outputs/apk/release
 OUT=app/build/outputs/apk-stealth

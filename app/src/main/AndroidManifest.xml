@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Перенос подписок между обычной и стелс-версией (core/Transfer): принять
+         может только приложение с нашей подписью. -->
+    <permission android:name="com.zen.blaster.permission.TRANSFER" android:protectionLevel="signature" />
+    <uses-permission android:name="com.zen.blaster.permission.TRANSFER" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -41,6 +45,12 @@
         <!-- singleTask: возврат из шторки/недавних должен поднимать УЖЕ открытое
              окно. Без этого система создавала второй экземпляр активити, тот
              стартовал с нуля и показывал «Подключиться», хотя туннель работал. -->
+        <activity
+            android:name=".TransferActivity"
+            android:exported="true"
+            android:permission="com.zen.blaster.permission.TRANSFER"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
