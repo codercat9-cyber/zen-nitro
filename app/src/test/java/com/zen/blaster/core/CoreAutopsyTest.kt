@@ -22,3 +22,14 @@ class CoreAutopsyTest {
         assertEquals("unreachable", CoreAutopsy.kind("sendto: network is unreachable"))
     }
 }
+
+// Шум ядра — не ошибка (26.11.2026).
+class CoreNoiseTest {
+    @Test fun benignVsReal() {
+        org.junit.Assert.assertTrue(CoreNoise.benign("connection: connection download closed: close tcp 172.19.0.1:59218->194.221.250.50:443: endpoint not connected"))
+        org.junit.Assert.assertTrue(CoreNoise.benign("connection: report handshake success: connection refused"))
+        org.junit.Assert.assertTrue(CoreNoise.benign("network: missing default interface"))
+        org.junit.Assert.assertFalse(CoreNoise.benign("open connection to 1.2.3.4:443 using outbound/vless[proxy]: dial tcp 91.243.86.203:8461: connect: connection refused"))
+        org.junit.Assert.assertFalse(CoreNoise.benign("open connection to 149.154.167.41:443 using outbound/hysteria2[proxy]: context deadline exceeded"))
+    }
+}

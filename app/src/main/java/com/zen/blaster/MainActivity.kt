@@ -371,6 +371,9 @@ class MainActivity : ComponentActivity() {
     // Режим Amnezia: отдельное ядро (AWG 1.5/2.0) и свой список профилей.
     private val awgProfiles = mutableStateListOf<com.zen.blaster.model.AwgProfile>()
     private val selectedAwg = mutableIntStateOf(0)
+    // Список профилей Amnezia: адрес сервера и оценка пинга (по имени профиля).
+    private val awgIp = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    private val awgPing = androidx.compose.runtime.mutableStateMapOf<String, Int>()
     private val engine = mutableIntStateOf(0)        // 0 — sing-box/Xray, 1 — Amnezia
     private var pendingAwg: String? = null
 
@@ -388,10 +391,15 @@ class MainActivity : ComponentActivity() {
                 Stats.ping.value = ms
                 Stats.feedPing(ms)
             }
+            i.getStringExtra(ZenAwgService.B_EXIT_PLACE)?.let { Stats.exitPlace.value = it }
+            i.getStringExtra(ZenAwgService.B_EXIT_IP)?.let { Stats.exitIp.value = it }
             if (i.hasExtra(ZenAwgService.B_CONNECTED)) {
                 val on = i.getBooleanExtra(ZenAwgService.B_CONNECTED, false)
                 connState.intValue = if (on) 2 else 0
                 if (on) Stats.since.value = System.currentTimeMillis() else Stats.reset()
+                // Пока Amnezia поднята — наши сокеты мимо её туннеля через её службу.
+                if (on) com.zen.blaster.vpn.AwgProtect.bind(this@MainActivity)
+                else com.zen.blaster.vpn.AwgProtect.unbind(this@MainActivity)
             }
         }
     }
@@ -459,6 +467,8 @@ class MainActivity : ComponentActivity() {
         com.zen.blaster.core.DnsChoice.fromSub = prefs.autoDns
         com.zen.blaster.core.Resolver.preferred = prefs.preDnsUrl()
         com.zen.blaster.core.Resolver.attach(this)
+        // Приложение открыли, а Amnezia уже работает — сразу выходим мимо её туннеля.
+        if (prefs.awgRunning) com.zen.blaster.vpn.AwgProtect.bind(this)
         prefs.applyTuning()
         // Основа HWID для панелей с лимитом устройств (см. Subscriptions.device):
         // ANDROID_ID постоянен для пары «устройство + ключ подписи приложения».
@@ -1749,7 +1759,9 @@ class MainActivity : ComponentActivity() {
             // Приложения мимо туннеля — только при включённом обходе РУ:
             // один переключатель на обе половины, сайты и приложения.
             bypassApps = if (prefs.geoRouting) prefs.splitApps() else emptySet(),
-            lanProxy = prefs.lanProxy, lanUser = prefs.lanUser, lanPass = prefs.lanPass,
+            lanProxy = prefs.lanProxy, lanUser = prefs.lanUser,
+            // Раздача на 0.0.0.0 без пароля — открытый прокси для всей сети (спецификация, п. 2.2).
+            lanPass = if (prefs.lanProxy) prefs.ensureLanPass() else prefs.lanPass,
             localProxy = prefs.tunnelMode == "tun_proxy", localUser = prefs.localUser,
             localPass = if (prefs.localAuth) prefs.localPass else "",
             dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(), chainViaDpi = chainOn
@@ -2651,7 +2663,10 @@ class MainActivity : ComponentActivity() {
         val t = com.zen.blaster.core.Quotas.text(q)
         if (t.isEmpty()) return
         val c = when (com.zen.blaster.core.Quotas.level(q)) { 2 -> Color(0xFFE0483C); 1 -> Color(0xFFE87A3A); else -> ZenGray }
-        Text(if (center) t else "  $t", color = c, fontSize = 11.sp, maxLines = 1,
+        // Две строки, а не одна: «💾 864,0 из 900,0 ГБ · 📅 ещё 26 дн. (до 20.12)» на
+        // узкой полке обрезалась посередине (24.11). Лимит — только у подписки,
+        // под активной нодой на главной его больше нет.
+        Text(if (center) t else "  $t", color = c, fontSize = 11.sp, maxLines = 2, softWrap = true,
             textAlign = if (center) TextAlign.Center else null,
             modifier = if (center) Modifier.fillMaxWidth().padding(top = 2.dp) else Modifier)
     }
@@ -3475,6 +3490,19 @@ class MainActivity : ComponentActivity() {
                 color = ZenGray, fontSize = 14.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
         }
+        // Адрес и пинг каждого профиля — по открытию списка, мимо туннеля.
+        // Раньше здесь было только имя хоста: ни IP, ни задержки.
+        LaunchedEffect(awgProfiles.size) {
+            val gentle = prefs.awgRunning || com.zen.blaster.core.NetInfo.snapshot(this@MainActivity).mobile
+            awgProfiles.toList().forEach { p ->
+                launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val ip = if (com.zen.blaster.core.Resolver.isIpLiteral(p.host)) p.host
+                             else com.zen.blaster.core.Resolver.resolve(p.host).orEmpty()
+                    if (ip.isNotEmpty() && ip != p.host) awgIp[p.name] = ip
+                    awgPing[p.name] = com.zen.blaster.core.Subscriptions.estimatePing(ip.ifEmpty { p.host }, p.port, gentle)
+                }
+            }
+        }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
             itemsIndexed(awgProfiles) { i, p ->
                 val active = i == selectedAwg.intValue
@@ -3485,10 +3513,19 @@ class MainActivity : ComponentActivity() {
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val ip = awgIp[p.name]; val ms = awgPing[p.name]
                     Column(Modifier.weight(1f)) {
                         Text(p.name, color = if (active) ZenCyan else Color.White,
                             fontSize = 16.sp, maxLines = 1)
-                        Text("${p.badge()} · ${p.host}", color = ZenGray, fontSize = 12.sp, maxLines = 1)
+                        Text("${p.badge()} · ${p.host}" + (if (ip != null) " · $ip" else ""),
+                            color = ZenGray, fontSize = 12.sp, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                    when {
+                        ms == null -> Text("…", color = ZenGray, fontSize = 13.sp)
+                        ms > 0 -> Text("~$ms мс", color = if (ms < 150) ZenCyan else Color(0xFFE8B03A),
+                            fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
+                        else -> Text("—", color = ZenGray, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
                     }
                     Text("удалить", color = Color(0xFFE87A3A), fontSize = 12.sp,
                         modifier = Modifier.clickable {
@@ -3614,8 +3651,6 @@ class MainActivity : ComponentActivity() {
                         Text(subtitle, color = ZenGray, fontSize = 15.sp, maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 20.dp))
-                        // Лимит подписки текущей ноды — маленькими цифрами под строкой.
-                        nodes.getOrNull(selected.intValue)?.let { QuotaLine(it.sub, center = true) }
                     }
                 }
             }
@@ -5240,6 +5275,9 @@ class MainActivity : ComponentActivity() {
     private fun TuningSection() {
         Text("Применяется при следующем подключении. Умолчания — по замерам на телефоне.",
             color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        ToggleRow("⚡ Быстрый DNS (Fake-IP) — новому сайту адрес сразу, имя разрешает сервер. Включать, если " +
+            "DNS через туннель медленный (журнал: «DNS через туннель: N мс» больше 150); у быстрых — выигрыша нет",
+            prefs.fakeIp) { prefs.fakeIp = it }
         ToggleRow("Маскировка от ИИ-фильтра — убирает приметы туннеля, по которым учится " +
             "машинное обучение ТСПУ: keepalive вразнобой, Reality целым приветствием, Hysteria2 без " +
             "ровного темпа Brutal", prefs.antiMl) { prefs.antiMl = it }
@@ -5296,6 +5334,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun logKind(s: String): String = when {
+        // Безвредный шум ядра (CoreNoise) — серым «ядро», а не красной ошибкой.
+        com.zen.blaster.core.CoreNoise.benign(s) -> "core"
         s.contains("❌") || s.contains("✖") || s.contains("⛔") || s.contains("💔") ||
             s.contains("ERROR") || s.contains("[Error]") -> "err"
         s.contains("⚠️") || s.contains("[Warning]") -> "warn"
@@ -5619,6 +5659,7 @@ class MainActivity : ComponentActivity() {
                 "    antiml on|off — маскировка от ИИ-фильтра ТСПУ (убирает приметы туннеля)\n" +
                 "    tune off|advise|auto — подборщик: выключен, советует или подбирает сам\n" +
                 "    brain on|off — умный сторож: сам выбирает, ждать, сбросить, встряхнуть или переподнять\n" +
+                "    fakeip on|off — быстрый DNS: новое имя сразу, без круга через туннель (~180 мс)\n" +
                 "    adblock on|off — блокировать рекламу и трекеры\n" +
                 "    mem 0|64|96|128… — предел памяти ядра в МБ (0 — авто) · gc eco|normal|fast — сборка мусора",
             "Покрутить настройки без лазанья по меню. Применится при следующем подключении " +
@@ -5645,6 +5686,12 @@ class MainActivity : ComponentActivity() {
                 "вида ноды и времени суток — с числом удачных и неудачных подключений.",
             "Понять, почему подборщик выбрал то, что выбрал. Ноды он не трогает. Режим: set tune auto|advise|off.",
             "tune   ·   set tune advise"),
+        CliCmd("audit", "аудит", "самопроверка на утечки",
+            "Стучится в локальные порты клиента без пароля, как чужое приложение (банк, MAX, телеметрия); " +
+                "проверяет, что в конфиге нет запасного выхода напрямую, IPv6 режется, окно переподъёма закрыто, " +
+                "а имя сервера ноды разрешается шифрованно.",
+            "Убедиться, что клиент ничего не выдаёт приложениям на телефоне.",
+            "audit"),
         CliCmd("brain", "мозг", "что выучил умный сторож",
             "Показывает, что помогает вернуть канал в каждой ситуации (сеть мертва, адрес режут, UDP режут…): " +
                 "ждать, сбросить соединения, встряхнуть Xray или переподнять туннель — с числом удач и попыток.",
@@ -5849,6 +5896,13 @@ class MainActivity : ComponentActivity() {
                 if (s.isEmpty()) out("пока ничего не выучил — нужны подключения к Reality/TLS/XHTTP-нодам")
                 else { out("лучшие сочетания (удачи/неудачи), отпечаток/нарезка/mux:"); s.forEach { out(it) } }
             }
+            "audit", "аудит" -> {
+                out("проверяю…")
+                kotlin.concurrent.thread(name = "zen-audit", isDaemon = true) {
+                    val r = com.zen.blaster.core.SelfAudit.run(prefs, connState.intValue == 2)
+                    runOnUiThread { r.forEach { out(it) } }
+                }
+            }
             "brain", "мозг" -> {
                 if (arg.lowercase() == "forget") { com.zen.blaster.core.WatchBrain.forget(prefs); out("🧠 опыт сторожа забыт — снова решаю по журналу 15–22.11"); return }
                 com.zen.blaster.core.WatchBrain.summary(prefs).forEach { out(it) }
@@ -5890,6 +5944,7 @@ class MainActivity : ComponentActivity() {
                     "tune" -> v.lowercase().takeIf { it in setOf("off", "advise", "auto") }?.let { prefs.autoTune = it; prefs.tuneMisses = 0 }
                     "adblock" -> b?.let { prefs.adBlock = it }
                     "brain" -> b?.let { prefs.smartWatch = it }
+                    "fakeip" -> b?.let { prefs.fakeIp = it }
                     "mem" -> v.toIntOrNull()?.takeIf { it == 0 || it in 32..1024 }?.let { prefs.memLimitMb = it }
                     "gc" -> v.lowercase().takeIf { it in setOf("eco", "normal", "fast") }?.let { prefs.gcMode = it }
                     "theme" -> ZEN_THEMES.firstOrNull { it.id == v.lowercase() }

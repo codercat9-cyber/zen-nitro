@@ -119,4 +119,33 @@ object NetCheck {
         }
         return r
     }
+
+    // СОТОВАЯ ЗАВИСЛА — СКАЗАТЬ ОБ ЭТОМ ANDROID (24.11.2026).
+    //
+    // Журнал 23.11 15:48: 15,6 мин с единственной сети rmnet_data2 не ходило
+    // НИЧЕГО ни одним путём (TCP и QUIC до ya.ru и vk.com), адрес 26.143.190.75 не
+    // менялся, оценка канала упала до 68 Кбит/с, оператор «не назвался». Так
+    // выглядит зависшая передача данных: значок 5G есть, модем данных не возит,
+    // пока сессию не пересоберут («режим полёта» вручную). reportNetworkConnectivity
+    // (сеть, false) — штатный способ сказать системе «эта сеть не возит»: Android
+    // её перепроверит и при подтверждении запустит своё восстановление зависания
+    // данных (сброс сессии, перерегистрация). Только ФИЗИЧЕСКИЕ сотовые сети —
+    // первая версия DnsCacheManager жаловалась на «активную», а это был наш же VPN.
+    // Не чаще раза в 3 мин на процесс. Возвращает интерфейсы, о которых сказали.
+    @Volatile private var stallAt = 0L
+    fun reportStall(ctx: Context): String {
+        val now = System.currentTimeMillis()
+        if (now - stallAt < 180_000L) return ""
+        stallAt = now
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val told = mutableListOf<String>()
+        for ((n, iface, _) in physicals(ctx)) {
+            val c = try { cm.getNetworkCapabilities(n) } catch (_: Throwable) { null } ?: continue
+            if (!c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) continue
+            try { cm.reportNetworkConnectivity(n, false); told += iface } catch (_: Throwable) {}
+        }
+        if (told.isNotEmpty()) Blackbox.note("📡 сотовая не возит ни одним путём — сообщил Android про ${told.joinToString()}: " +
+            "перепроверит и при зависании пересоберёт передачу данных")
+        return told.joinToString()
+    }
 }

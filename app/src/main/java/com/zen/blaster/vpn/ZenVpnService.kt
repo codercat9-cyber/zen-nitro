@@ -1541,6 +1541,9 @@ class ZenVpnService : VpnService(), PlatformInterface {
         if (!r.alive)
             com.zen.blaster.core.Blackbox.note("🌐 контроль мимо туннеля: ${r.line()} · сети: " +
                 com.zen.blaster.core.NetCheck.netsLine(this) + " · #NETCHK " + r.code())
+        // Мертво всеми путями — сотовая, похоже, зависла: просим Android пересобрать.
+        if (!r.alive) com.zen.blaster.core.NetCheck.reportStall(this).let {
+            if (it.isNotEmpty()) say("📡 Сеть не возит ни одним путём — сообщил Android про $it: пусть пересоберёт передачу данных") }
         return r.alive
     }
     // Последний вердикт разбора линии (для мозга сторожа) и UDP ли нода.
@@ -1609,6 +1612,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // из туннеля намеренно (банки, госуслуги), остаются исключёнными и здесь —
     // иначе kill switch отрубал бы связь как раз тем, ради кого делался обход.
     @Volatile private var blackholeUp = false
+    @Volatile private var blackholeAt = 0L
 
     private fun raiseBlackhole(reason: String): Boolean {
         return try {
@@ -1630,9 +1634,10 @@ class ZenVpnService : VpnService(), PlatformInterface {
             try { tunFd?.close() } catch (_: Exception) {}
             tunFd = pfd
             blackholeUp = true
+            blackholeAt = System.currentTimeMillis()
             blocked = true
             Stats.blocked.value = true
-            say("🔒 Kill switch: $reason — трафик заблокирован")
+            say("🔒 ${if (reason.startsWith("Kill") || reason.startsWith("Переподключение")) reason else "Kill switch: $reason"} — трафик заблокирован")
             updateNotif("🔒 Трафик заблокирован — туннель лежит")
             true
         } catch (t: Throwable) {
@@ -1818,7 +1823,30 @@ class ZenVpnService : VpnService(), PlatformInterface {
         com.zen.blaster.core.Resolver.resetDeadMark()
         // Пока переподключаемся, дыры быть не должно: между падением старого
         // туннеля и подъёмом нового трафик иначе уходит в открытую сеть.
-        if (prefs.killSwitch) raiseBlackhole("переподключение")
+        //
+        // FAIL-CLOSED ПО УМОЛЧАНИЮ (26.11.2026, спецификация «client hardening»,
+        // п. 2.3). Без kill switch глухой туннель на время переподъёма не
+        // поднимался: старый TUN закрывали, и несколько секунд банки,
+        // маркетплейсы и телеметрия ходили напрямую — с домашним адресом и в
+        // тот момент, когда туннель только что был виден. Теперь окно закрыто
+        // всегда. Без kill switch — не дольше 90 с: не вернулась нода за это
+        // время — выпускаем трафик и говорим об этом (человек не просил держать
+        // его без связи); с kill switch — держим, как и раньше, до конца.
+        if (raiseBlackhole(if (prefs.killSwitch) "Kill switch: переподключение"
+                else "Переподключение: окно закрыто, пока туннель не встанет (≤90 с)") && !prefs.killSwitch) {
+            kotlin.concurrent.thread(name = "zen-blackhole-release", isDaemon = true) {
+                Thread.sleep(90_000L)
+                if (blackholeUp && !up && System.currentTimeMillis() - blackholeAt >= 89_000L &&
+                    !com.zen.blaster.core.Prefs(this).killSwitch) {
+                    blackholeUp = false; blocked = false; Stats.blocked.value = false
+                    try { tunFd?.close() } catch (_: Exception) {}
+                    tunFd = null
+                    say("🔓 Туннель не вернулся за 90 с — выпускаю трафик в обычную сеть (kill switch выключен). " +
+                        "Пробую подняться дальше")
+                    com.zen.blaster.core.Blackbox.note("🔓 окно переподъёма открыто через 90 с — kill switch выкл")
+                }
+            }
+        }
         if (!prefs.autoReconnect) {
             if (prefs.killSwitch) {
                 say("↺ Автоподключение выключено, но kill switch держит трафик закрытым")

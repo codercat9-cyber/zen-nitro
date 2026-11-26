@@ -17,8 +17,8 @@ android {
         applicationId = "com.zen.nitro"
         minSdk = 24                 // Android 7.0 (VpnService + современные протоколы)
         targetSdk = 34
-        versionCode = 43
-        versionName = "3.9.1"
+        versionCode = 44
+        versionName = "3.9.2"
         // Ядро sing-box (libbox.aar) — нативные .so под эти ABI.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -97,7 +97,11 @@ android {
     buildFeatures { compose = true; buildConfig = true }
     // Тесты конфигов идут на обычной JVM: android.jar там из заглушек,
     // и любой случайный вызов Android вернёт ноль, а не уронит прогон.
-    testOptions { unitTests.isReturnDefaultValues = true }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        // JVM тестов — скромно: машина 11 ГБ (см. gradle.properties).
+        unitTests.all { it.maxHeapSize = "512m"; it.maxParallelForks = 1 }
+    }
 }
 
 dependencies {

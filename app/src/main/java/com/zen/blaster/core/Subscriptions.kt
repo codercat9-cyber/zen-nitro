@@ -820,6 +820,13 @@ object Subscriptions {
     // Первые два — самые ходовые, дальше идут порты, которые открывает
     // Cloudflare-совместимая обвязка панелей; 22 в конце, он есть почти
     // везде, но у части хостеров закрыт наглухо для чужих адресов.
+    // ОЦЕНКА ПИНГА ДО СЕРВЕРА AMNEZIA (24.11). Порт AWG на чужие пакеты не
+    // отвечает по замыслу — меряем тот же хост по соседним TCP-портам, как у
+    // молчащих QUIC-нод («~41 мс»). gentle — без веера и без системного ping:
+    // на сотовой и пока сама Amnezia поднята (ping ушёл бы через её туннель).
+    fun estimatePing(host: String, port: Int, gentle: Boolean): Int =
+        sideProbe(Node("AmneziaWG", "", host, port), gentle)
+
     private val SIDE_PORTS = listOf(443, 80, 8443, 2087, 2083, 2053, 2096, 8080, 8880, 22)
 
     private fun sideProbe(n: Node, gentle: Boolean = false): Int {

@@ -78,6 +78,7 @@ object ConfigBuilder {
     // из Prefs.applyTuning (см. там).
     @Volatile var antiMl = true
     @Volatile var adBlock = true
+    @Volatile var fakeIp = false
     @Volatile var userBlock: List<String> = emptyList()
     @Volatile var userProxy: List<String> = emptyList()
     @Volatile var userDirect: List<String> = emptyList()
@@ -313,7 +314,43 @@ object ConfigBuilder {
             // блокирует, а ответит быстро и с российскими узлами CDN.
             .put(SingBoxCompat.dnsServer("ru-dns",
                 if (directDohUrl == "local") "local" else RU_DNS, null))
-        if (SingBoxCompat.needsSys(servers))
+        // БЫСТРЫЙ DNS — FAKE-IP (24.11.2026), по выбору человека (по умолчанию выкл.:
+        // на замере с популярными сайтами выигрыша не дал — см. Prefs.fakeIp).
+        //
+        // Замер на телефоне: каждое новое имя ждало DNS через туннель ~180 мс
+        // (123–263), и только потом начиналось соединение — до первого байта
+        // в среднем 690 мс. Страница — это десятки имён. Fake-IP отвечает
+        // приложению сразу подставным адресом из 198.18.0.0/15, ядро помнит,
+        // какому имени он выдан, и отдаёт серверу ИМЯ — тот разрешает его у
+        // себя, на выходе (и CDN выбирается по стране выхода, а не по
+        // резолверу). Так делают Clash/mihomo в режиме fake-ip.
+        //   • Только то, что идёт ЧЕРЕЗ туннель: российское, «напрямую»,
+        //     блок и имя самого сервера — правила выше, с настоящими адресами.
+        //   • Только A-записи: подставной IPv6 (fc00::/18) попал бы в «частные»
+        //     адреса и ушёл бы напрямую.
+        //   • TTL 1 с: после выключения VPN подставной адрес в кешах не живёт.
+        //   • Локальные имена (.local, .lan…) — системному резолверу.
+        //   • Карта «адрес → имя» хранится в cache_file: переподключение её не
+        //     теряет, и долгие соединения приложений не рвутся «не знаю адреса».
+        // 26.11: локальные имена — системному резолверу ВСЕГДА (split-DNS, п. 2.4
+        // спецификации): раньше .local/.lan уходили в туннель и не разрешались.
+        // Сервер подставных адресов и их карта (cache_file) — тоже всегда, а
+        // выдаём новые подставные только при включённом Fake-IP: 25.11, через сутки
+        // после выключения, Telegram и Facebook ещё стучались на запомненные
+        // 198.18.x, и ядро без карты рвало их («missing fakeip record»).
+        val tunDns = useVpn && !proxyMode
+        if (tunDns) {
+            dnsRules.put(JSONObject().put("domain_suffix",
+                JSONArray(listOf(".local", ".lan", ".home.arpa", ".internal", ".localdomain")))
+                .put("server", SingBoxCompat.SYS))
+            if (fakeIp) dnsRules.put(JSONObject().put("query_type", JSONArray().put("A"))
+                .put("server", "fakeip").put("rewrite_ttl", 1))
+            servers.put(JSONObject().put("tag", "fakeip").put("type", "fakeip")
+                .put("inet4_range", "198.18.0.0/15").put("inet6_range", "fc00::/18"))
+            if (!servers.toString().contains("\"${SingBoxCompat.SYS}\""))
+                servers.put(JSONObject().put("tag", SingBoxCompat.SYS).put("type", "local"))
+        }
+        if (SingBoxCompat.needsSys(servers) && !servers.toString().contains("\"tag\":\"${SingBoxCompat.SYS}\""))
             servers.put(JSONObject().put("tag", SingBoxCompat.SYS).put("type", "local"))
         val dns = JSONObject()
             .put("servers", servers)
@@ -454,7 +491,9 @@ object ConfigBuilder {
             // Конфиг живёт долго — сохраняется для переподключений, — а номер
             // порта верен лишь на момент подъёма.
             .put("experimental", JSONObject().put("clash_api",
-                JSONObject().put("external_controller", "127.0.0.1:${ClashApi.port}")))
+                JSONObject().put("external_controller", "127.0.0.1:${ClashApi.port}"))
+                .also { e -> if (useVpn && !proxyMode) e.put("cache_file", JSONObject()
+                    .put("enabled", true).put("path", "fakeip.db").put("store_fakeip", true)) })
     }
 
     private fun isIpLiteral(s: String): Boolean =

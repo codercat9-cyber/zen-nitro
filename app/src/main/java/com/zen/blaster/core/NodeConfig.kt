@@ -90,7 +90,8 @@ object NodeConfig {
             hyDown = hyDown, hyUp = hyUp,
             slowLink = NetInfo.slowMobile(ctx),
             bypassApps = if (prefs.geoRouting) prefs.splitApps() else emptySet(),
-            lanProxy = prefs.lanProxy, lanUser = prefs.lanUser, lanPass = prefs.lanPass,
+            lanProxy = prefs.lanProxy, lanUser = prefs.lanUser,
+            lanPass = if (prefs.lanProxy) prefs.ensureLanPass() else prefs.lanPass,   // раздача — только с паролем
             localProxy = prefs.tunnelMode == "tun_proxy", localUser = prefs.localUser,
             localPass = if (prefs.localAuth) prefs.localPass else "",
             dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(),
