@@ -1,0 +1,61 @@
+package com.zen.blaster.core
+
+import org.json.JSONObject
+
+// ============================================================================
+//  ЛЁГКОЕ ПРИВЕТСТВИЕ ПОСЛЕ ПЕРЕХОДА НА SING-BOX 1.14.6, 28.11.2026.
+//
+//  В 1.14.6 sing-box перестал вырезать X25519MLKEM768 из приветствия Reality
+//  («Stop removing X25519MLKEM768 from reality ClientHello») и обновил uTLS до
+//  1.9.0-alpha.1. Замер на ПК: приветствие ловит локальный приёмник,
+//  1.14.4 → 1.14.6, байт:
+//
+//                 Reality         без Reality (TLS)
+//    chrome       505 → 1759      1822 → 1790   (тяжёлым был и раньше)
+//    firefox      665 → 1892       664 → 1891
+//    safari       517 → 1540       517 → 1539
+//    random(ized) 517 → 1564–1892  517 → 1582–1758
+//    edge, ios    517 → 517        517 → 517
+//    android        —              191 → 191
+//
+//  Всё, что потяжелело, — два TCP-сегмента с постквантовым ключом. Такие ТСПУ
+//  глушит с 10.11 (см. ConfigBuilder.HEAVY_FP, XrayEngine.LIGHT_FP). Поэтому
+//  потяжелевшее пересаживаем на edge: приветствие остаётся тем же, что было
+//  на 1.14.4. Не трогаем:
+//   • chrome без Reality — он был тяжёлым и раньше, и закалка белосписочных
+//     нод (ConfigBuilder.hardenTls) ставит его намеренно;
+//   • явный выбор человека — chrome или firefox в настройках
+//     (Prefs.tlsFpChoice): он знает, что делает. Именно выбор человека, а не
+//     XrayEngine.allowHeavy — тот ставит и ИИ-подборщик, перебирая отпечатки.
+// ============================================================================
+object LightHello {
+
+    const val LIGHT = "edge"
+
+    private val HEAVY_REALITY = setOf("chrome", "firefox", "safari", "random", "randomized", "")
+    private val HEAVY_TLS = setOf("firefox", "safari", "random", "randomized")
+
+    fun heavy(fp: String, reality: Boolean): Boolean =
+        fp.lowercase() in (if (reality) HEAVY_REALITY else HEAVY_TLS)
+
+    // Возвращает конфиг и список замен «тег: был → стал» для журнала.
+    fun apply(config: String, allowHeavy: Boolean): Pair<String, List<String>> = try {
+        val root = JSONObject(config)
+        val outs = root.optJSONArray("outbounds")
+        val done = mutableListOf<String>()
+        if (outs != null) for (i in 0 until outs.length()) {
+            val o = outs.optJSONObject(i) ?: continue
+            val tls = o.optJSONObject("tls") ?: continue
+            if (!tls.optBoolean("enabled")) continue
+            val utls = tls.optJSONObject("utls") ?: continue
+            if (!utls.optBoolean("enabled")) continue
+            val fp = utls.optString("fingerprint").lowercase()
+            val reality = tls.optJSONObject("reality")?.optBoolean("enabled") == true
+            if (!heavy(fp, reality)) continue
+            if (allowHeavy && fp in setOf("chrome", "firefox")) continue
+            utls.put("fingerprint", LIGHT)
+            done += "${o.optString("tag")}: ${fp.ifEmpty { "по умолчанию" }} → $LIGHT"
+        }
+        (if (done.isEmpty()) config else root.toString()) to done
+    } catch (_: Throwable) { config to emptyList() }
+}

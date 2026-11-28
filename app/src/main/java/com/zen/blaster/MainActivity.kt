@@ -230,6 +230,8 @@ class MainActivity : ComponentActivity() {
     // Отказ Reality от sing-box на текущей попытке (см. ZenVpnService.onCoreReject)
     // и каким ядром она шла: откат true/false или null — выбор по умолчанию.
     @Volatile private var coreRejected = false
+    // Xray получил от сервера настоящий сертификат вместо Reality (ключи не сходятся).
+    @Volatile private var xrayRealCert = false
     private var attemptForceXray: Boolean? = null
 
     // Примета для ПОМЕТОК О ПОВЕДЕНИИ ноды — без имени.
@@ -480,7 +482,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) { "" }.ifEmpty { prefs.deviceFingerprint() + "-" + android.os.Build.MODEL }
 
         ZenVpnService.onLog = { runOnUiThread { log(it) } }
-        ZenVpnService.onCoreReject = { coreRejected = true }
+        ZenVpnService.onCoreReject = { k -> if (k == "reality-xray") xrayRealCert = true else coreRejected = true }
         // Служба сама ушла на другую ноду — показать это в списке и на главной.
         ZenVpnService.onNodeSwitch = { runOnUiThread { restoreSelection(); pingTick.intValue++ } }
         ZenVpnService.onState = { on -> runOnUiThread {
@@ -1673,6 +1675,7 @@ class MainActivity : ComponentActivity() {
             log(if (selfXray) "🧠 «${n!!.name}» в прошлый раз поднялась только через Xray — сразу через него"
                 else "🧠 Соседи «${n!!.name}» по входу ${n.addr} ($neighbours) встают только через Xray — сразу через него")
         coreRejected = false
+        xrayRealCert = false
         attemptForceXray = forceXray
         val pinned = prefs.tunnelEngine          // 0 авто, 1 sing-box, 2 Xray
         val viaXray = when {
@@ -1877,7 +1880,7 @@ class MainActivity : ComponentActivity() {
                 // съел 10.6 с из 20, ядру осталось девять, и рабочую ноду
                 // записали в «не отозвался». Пауза — не больше 12 с.
                 var paused = 0L
-                while (waited < waitMs && !(coreRejected && canFallback && !viaXray)) {
+                while (waited < waitMs && !(coreRejected && canFallback && !viaXray) && !(xrayRealCert && viaXray)) {
                     kotlinx.coroutines.delay(250)
                     if (com.zen.blaster.core.Resolver.busy() && paused < 12_000L) paused += 250
                     else waited += 250
@@ -1900,6 +1903,16 @@ class MainActivity : ComponentActivity() {
                 if (connState.intValue == 2) return@launch    // поднялось, всё хорошо
                 val rejected = coreRejected && canFallback && !viaXray
                 if (rejected) log("⚡ Сервер не пустил sing-box (Reality) — сразу пробую Xray")
+                // КЛЮЧИ REALITY НЕ СХОДЯТСЯ — ПЕРЕСАДКИ НЕ ПОМОГУТ.
+                //
+                // 28.11 «ОБХОД № 11» (Пантера): Xray 9 с и 206 строк «REALITY:
+                // received real certificate», потом sing-box — «reality
+                // verification failed» на тех же ключах. Ни второе ядро, ни
+                // встроенное вместо модуля, ни повтор без ByeDPI ключей не
+                // исправят — сразу дальше, как если бы второго ядра не было.
+                val deadKeys = xrayRealCert && viaXray
+                if (deadKeys) log("⚡ Сервер ответил Xray настоящим сертификатом, а не Reality: ключи этой ноды " +
+                    "не сходятся (сменились у провайдера или соединение увели) — второе ядро с теми же ключами не пробую")
 
                 // ПЕРВЫЙ ОТКАТ — СНЯТЬ ПОДМЕНУ ИМЕНИ.
                 //
@@ -1914,7 +1927,7 @@ class MainActivity : ComponentActivity() {
                 //
                 // Поэтому первым делом пробуем то же самое, но с родным именем
                 // сервера, и только потом идём менять ядро.
-                if (!rejected && front.isNotEmpty() && n.frontable()) {
+                if (!rejected && !deadKeys && front.isNotEmpty() && n.frontable()) {
                     log("⚠️ Серверу, похоже, не нравится подменённое имя — пробую с его собственным")
                     com.zen.blaster.core.Blackbox.outcome(false,
                         "не поднялось за ${waitMs / 1000} с с подменой имени на $front — " +
@@ -1925,7 +1938,7 @@ class MainActivity : ComponentActivity() {
                     frontFailedFor = keyOf(n)
                     toggleConnect(force = true, forceXray = forceXray,
                         noFront = true, noChain = noChain)
-                } else if (!rejected && chainOn && !n.wl && n.type != "Hysteria2" && n.type != "TUIC") {
+                } else if (!rejected && !deadKeys && chainOn && !n.wl && n.type != "Hysteria2" && n.type != "TUIC") {
                     // ВТОРОЙ ОТКАТ — УБРАТЬ ByeDPI ИЗ ЦЕПОЧКИ.
                     //
                     // Щит и VPN — две независимые функции, и сцепка их в одну
@@ -1945,7 +1958,7 @@ class MainActivity : ComponentActivity() {
                     chainFailedFor = keyOf(n)
                     toggleConnect(force = true, forceXray = forceXray,
                         noFront = noFront, noChain = true)
-                } else if (viaXray && com.zen.blaster.core.XrayEngine.moduleInUse && moduleFailedFor != keyOf(n)) {
+                } else if (!deadKeys && viaXray && com.zen.blaster.core.XrayEngine.moduleInUse && moduleFailedFor != keyOf(n)) {
                     // ОТКАТ МОДУЛЯ XRAY НА ВСТРОЕННОЕ ЯДРО.
                     //
                     // Новое ядро ставится модулем (26.10.31 — строже к нодам без
@@ -1979,7 +1992,7 @@ class MainActivity : ComponentActivity() {
                         "канал через ноду живой, но сайты не отвечают — выход сервера; второе ядро не пробую")
                     prefs.rememberCarrierLoss(com.zen.blaster.core.NetInfo.carrierKey(this@MainActivity), traitKey(n), lost = true)
                     sniffRegime()
-                } else if (canFallback) {
+                } else if (canFallback && !deadKeys) {
                     val other = !viaXray
                     log("↔ ${if (viaXray) "Xray" else "sing-box"} не поднял ноду — пробую " +
                         (if (other) "Xray" else "sing-box"))
@@ -1999,7 +2012,8 @@ class MainActivity : ComponentActivity() {
                     // Второе ядро уже пробовали (или пробовать нечем) — значит
                     // дело может быть не в ноде. Спрашиваем саму сеть.
                     com.zen.blaster.core.Blackbox.outcome(false,
-                        "не поднялось за ${waitMs / 1000} с, второго ядра для этой ноды нет")
+                        if (deadKeys) "Reality: сервер отдал настоящий сертификат — ключи ноды не сходятся, второе ядро не пробую"
+                        else "не поднялось за ${waitMs / 1000} с, второго ядра для этой ноды нет")
                     prefs.rememberCarrierLoss(com.zen.blaster.core.NetInfo.carrierKey(this@MainActivity), traitKey(n), lost = true)
                     sniffRegime()
                     // И где именно гибнет трафик до этой ноды — по фактам.
