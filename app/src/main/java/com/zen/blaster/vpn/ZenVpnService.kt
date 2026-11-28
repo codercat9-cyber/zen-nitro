@@ -212,8 +212,20 @@ class ZenVpnService : VpnService(), PlatformInterface {
             realityRejectSaid = true
             onCoreReject?.invoke("reality")
         }
+        // Xray: «REALITY: received real certificate» — сервер ответил настоящим
+        // сертификатом сайта-прикрытия, то есть нашу подпись Reality не узнал:
+        // ключи ноды сменились у провайдера (или соединение увели). sing-box с
+        // теми же ключами тоже не пройдёт — 28.11 «ОБХОД № 11»: 206 таких строк
+        // у Xray, потом то же «reality verification failed» у sing-box. Порог —
+        // три: ТСПУ уводит и отдельные соединения, одна строка ещё не приговор.
+        if (!xrayRealCertSaid && clean.contains("REALITY: received real certificate") && ++xrayRealCert >= 3) {
+            xrayRealCertSaid = true
+            onCoreReject?.invoke("reality-xray")
+        }
     }
     @Volatile private var realityRejectSaid = false
+    @Volatile private var xrayRealCertSaid = false
+    @Volatile private var xrayRealCert = 0
 
     // СТРАХОВКА: ЯДРО ЗВОНИТ ЧЕРЕЗ ИНТЕРФЕЙС, КОТОРОГО БОЛЬШЕ НЕТ.
     //
@@ -424,6 +436,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         certSaid = false
         dnsCertSaid = false
         realityRejectSaid = false
+        xrayRealCertSaid = false
+        xrayRealCert = 0
         refusal = ""
         refusedHits = 0
         held = false
@@ -553,7 +567,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // upgrade — первым: конфиг мог быть сохранён прошлой версией под
             // ядро 1.11 (плитка, always-on), а 1.14 старый вид не примет.
             val cfg = freshCacheFile(com.zen.blaster.core.ClashApi.retarget(retune(cloudflareSafe(
-                preresolve(com.zen.blaster.core.SingBoxCompat.upgrade(config))))))
+                lightHello(preresolve(com.zen.blaster.core.SingBoxCompat.upgrade(config)))))))
             // Сосед по порту — это прошлое ядро, которое ещё закрывается в фоне
             // (см. closeBox). Это нормально и ничему не мешает, а строка в
             // журнале 190 раз за день читалась как «ядро не отпускает порт».
@@ -792,19 +806,43 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // и падает с «initialize cache-file: timeout». Со стороны — «прошлое
     // ядро держит, новое не поднимается». На стенде с тем же libbox: при
     // зависшем прошлом ядре подъём 9,5 с и отказ; с отдельным файлом —
-    // 60 мс. Содержимое кеша нам не нужно (селекторов и FakeIP нет), так
-    // что старые файлы просто удаляем: у зависшего владельца файл живёт,
-    // пока он его держит, а новому ядру он не мешает.
+    // 60 мс. Старые файлы удаляем: у зависшего владельца файл живёт, пока он
+    // его держит, а новому ядру он не мешает.
+    //
+    // FAKE-IP ПЕРЕЖИВАЕТ ПОДЪЁМ (28.11.2026). С 3.9.2 в кеше лежит карта
+    // подставных адресов (store_fakeip), но здесь объект cache_file
+    // собирался заново — без store_fakeip, — а старый файл стирался: карта
+    // пропадала на каждом переподключении. Приложения, запомнившие адрес
+    // 198.18.x.x, получали «missing fakeip record» (журнал 25–28.11: 20 раз,
+    // соединение рвётся). Теперь поля из конфига сохраняются, а последний
+    // файл кеша копируется в новый. Копия битая (прошлое ядро писало в миг
+    // копирования) — sing-box сам сбрасывает базу («database corrupted:
+    // resetting») и стартует: проверено на ПК, 1.14.6, 0,11 с.
     private fun freshCacheFile(config: String): String = try {
         val dir = File(filesDir, "work").apply { mkdirs() }
-        dir.listFiles { f -> f.name.startsWith("cache") && f.name.endsWith(".db") }
-            ?.forEach { it.delete() }
+        val old = dir.listFiles { f -> f.name.startsWith("cache") && f.name.endsWith(".db") }.orEmpty()
+        val fresh = File(dir, "cache-${System.currentTimeMillis()}.db")
         val root = org.json.JSONObject(config)
         val exp = root.optJSONObject("experimental") ?: org.json.JSONObject().also { root.put("experimental", it) }
-        exp.put("cache_file", org.json.JSONObject().put("enabled", true)
-            .put("path", File(dir, "cache-${System.currentTimeMillis()}.db").absolutePath))
+        val cf = exp.optJSONObject("cache_file") ?: org.json.JSONObject()
+        if (cf.optBoolean("store_fakeip"))
+            old.maxByOrNull { it.lastModified() }?.let { runCatching { it.copyTo(fresh, overwrite = true) } }
+        old.forEach { it.delete() }
+        exp.put("cache_file", cf.put("enabled", true).put("path", fresh.absolutePath))
         root.toString()
     } catch (_: Throwable) { config }
+
+    // Отпечаток, потяжелевший в sing-box 1.14.6, — на лёгкий (core/LightHello.kt).
+    // Тяжёлым оставляем только ЯВНЫЙ выбор человека в настройках: XrayEngine.allowHeavy
+    // ставит и ИИ-подборщик, перебирая отпечатки (AutoTune.applyArm), а его «chrome»
+    // на 1.14.4 для Reality был лёгким — так и оставляем.
+    private fun lightHello(config: String): String {
+        val (out, done) = com.zen.blaster.core.LightHello.apply(config,
+            com.zen.blaster.core.Prefs(this).tlsFpChoice in setOf("chrome", "firefox"))
+        if (done.isNotEmpty()) say("🪶 Отпечаток ${done.joinToString(", ")}: в sing-box 1.14.6 с ним " +
+            "постквантовый ключ, приветствие 1,5–1,9 КБ двумя пакетами — такие ТСПУ глушит")
+        return out
+    }
 
     // Нода за Cloudflare — отпечаток без постквантового ключа.
     //

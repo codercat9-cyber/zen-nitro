@@ -65,7 +65,7 @@ TUN + прокси) — разобрали механику, не код. Где
 
 | Ядро | Что поднимает | Где живёт |
 |---|---|---|
-| **sing-box 1.14.4** (libbox.aar) | VLESS Reality/Vision/gRPC/WS, Hysteria2 (+Salamander), TUIC, Trojan, Shadowsocks, VMess; TUN, DNS, маршрутизация | процесс приложения |
+| **sing-box 1.14.6** (libbox.aar) | VLESS Reality/Vision/gRPC/WS, Hysteria2 (+Salamander), TUIC, Trojan, Shadowsocks, VMess; TUN, DNS, маршрутизация | процесс приложения |
 | **Xray-core 26.10.10** встроенный, **26.11.9** модулем из облака (`libxrayexec.so`) | XHTTP, mKCP, VLESS Encryption, нарезка ClientHello и шум | отдельный процесс, SOCKS на случайном порту с паролем |
 | **AmneziaWG** (`libwg.so` v3.1, модуль v3.1.20261116 + `libwg1.so` v1.0.4) | WireGuard, AWG 1.0 / 1.5 / 2.0 / 3 | процессы `:awg` / `:awg1` |
 | **ByeDPI** (`libbyedpi.so`) | DPI-щит (десинхронизация TLS), опционально в цепочке | процесс `:dpi` |
