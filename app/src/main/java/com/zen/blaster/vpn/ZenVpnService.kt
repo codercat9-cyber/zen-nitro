@@ -1771,12 +1771,36 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // тишина, ya.ru по QUIC отвечает за 56 мс, сам сервер по TCP — за
             // 85 мс. Hysteria и TUIC ходят только по UDP — на этой сети они не
             // встанут ни с какой встряски, а INCY в это время сидел на TCP-ноде.
+            //
+            // 06.12: НЕ СДАЁМСЯ, А ПРОРЫВАЕМСЯ. ТСПУ режет поток (четвёрку
+            // адресов и портов) на 420 с, а не сервер целиком — новый поток с
+            // нового исходного порта проходит. Поток и так меняется каждые
+            // 10–25 с (кольчуга, см. ConfigBuilder/XrayEngine), а здесь — сразу,
+            // не дожидаясь очередного прыжка: sing-box закрывает QUIC Hysteria
+            // (InterfaceUpdated) и звонит с нового сокета, Xray — перезапуск.
+            // Не чаще раза в 45 с: шторм переподключений ТСПУ сам наказывает.
+            // Только если и три прорыва подряд за 10 минут не помогли —
+            // говорим, что нужна TCP-нода.
             if (r.kind == com.zen.blaster.core.LineProbe.Kind.UDP && t.udp) {
-                val auto = com.zen.blaster.core.Prefs(this).autoSwitchNode
-                Stats.stage.value = "Оператор режет UDP к ноде — нужна TCP-нода"
-                say("📵 UDP до «$node» режут (ya.ru по QUIC отвечает, сам сервер по TCP жив) — " +
-                    "эта нода ходит только по UDP и на этой сети не встанет. Выберите ноду на TCP: " +
-                    "VLESS Reality или XHTTP" + (if (auto) "" else " — сам на другие ноды не перехожу, это в настройках"))
+                val now2 = System.currentTimeMillis()
+                if (now2 - udpBreakAt > 10 * 60_000L) udpBreaks = 0
+                if (udpBreaks < 3 && now2 - udpBreakAt >= 45_000L) {
+                    udpBreakAt = now2; udpBreaks++
+                    say("📵 UDP до «$node» режут — прорываюсь: новый поток с нового порта " +
+                        "(прорыв $udpBreaks из 3; дальше поток и так меняется каждые 10–25 с)")
+                    Stats.stage.value = "Оператор режет UDP — меняю поток"
+                    boxService?.resetNetwork()
+                    val xc = xrayConfig
+                    if (xc != null && running && xc.contains("\"hysteria\""))
+                        XrayEngine.respawn(this, xc) { m -> sayCore(m) }
+                    com.zen.blaster.core.Blackbox.note("🛡 прорыв UDP №$udpBreaks: новый поток до «$node» · " +
+                        com.zen.blaster.core.NetInfo.line(this))
+                } else if (udpBreaks >= 3) {
+                    val auto = com.zen.blaster.core.Prefs(this).autoSwitchNode
+                    Stats.stage.value = "Оператор режет UDP к ноде — нужна TCP-нода"
+                    say("📵 UDP до «$node» режут и после трёх прорывов — на этой сети нужна нода на TCP: " +
+                        "VLESS Reality или XHTTP" + (if (auto) "" else " — сам на другие ноды не перехожу, это в настройках"))
+                }
                 updateNotif(null)
             }
             // АДРЕС НОДЫ РЕЖУТ: TCP до сервера молчит, а разрешённый сайт жив.
@@ -1800,6 +1824,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // подымется») и три попытки при живой сети — уходим на следующую тем же
     // порядком, что у каскада в приложении (см. NodeConfig.next). Не больше
     // восьми переходов за один обрыв: дальше держимся последней с паузой.
+    @Volatile private var udpBreakAt = 0L
+    @Volatile private var udpBreaks = 0
     @Volatile private var failSince = 0L
     private val failedNodes = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     @Volatile private var hops = 0
@@ -2528,6 +2554,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 // («network is unreachable», 70 раз в журнале 3.6). lastNet
                 // при потере сети не обнуляется — по нему смена и видна.
                 val switched = !renewed && lastNet != null && lastNet != network
+                val prev = lastNet
                 currentNet = network
                 lastNet = network
                 current = name
@@ -2539,10 +2566,44 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 if (renewed) {
                     boxService?.resetNetwork()
                     com.zen.blaster.core.Blackbox.note("♻️ Новая сессия данных на $name — сбросил соединения ядра")
+                } else if (switched && alive(prev)) {
+                    // СТАРАЯ СЕТЬ ЖИВА — СОЕДИНЕНИЯ НЕ РВЁМ (06.12.2026).
+                    //
+                    // Журнал 01–06.12, Xiaomi: каждые ~20 минут лучшая сеть на
+                    // секунду уходит на wlan1 (вторая Wi-Fi-связь HyperOS) и
+                    // обратно на wlan0 — 49 сбросов «Сеть сменилась». Обе сети
+                    // при этом живы, а сброс рвал ВСЕ соединения: Telegram
+                    // висел на «Обновлении», YouTube вставал. Соединения через
+                    // живую сеть рабочие — новые пойдут по новой, старые
+                    // доживут. Сбрасываем, только если старая сеть умрёт в
+                    // ближайшую минуту (тогда её соединения повисли бы до
+                    // таймаута — ради этого сброс и делался, журнал 3.6).
+                    com.zen.blaster.core.Blackbox.note("🔁 Сеть $name, прежняя ещё жива — соединения не рву, слежу минуту")
+                    watchOld(prev!!, network, System.currentTimeMillis())
                 } else if (switched) {
                     boxService?.resetNetwork()
                     com.zen.blaster.core.Blackbox.note("♻️ Сеть сменилась ($name) — сбросил соединения ядра")
                 }
+            }
+            private val h = android.os.Handler(android.os.Looper.getMainLooper())
+            private fun alive(n: Network?): Boolean = n != null && try {
+                cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                    cm.getLinkProperties(n) != null
+            } catch (_: Exception) { false }
+            // Раз в 5 с: вернулись на старую — отбой; старая умерла — сброс;
+            // минута прошла, а старая жива — её соединения и так работают.
+            private fun watchOld(old: Network, now: Network, since: Long) {
+                h.postDelayed({
+                    when {
+                        lastNet == old -> {}
+                        lastNet != now -> {}                       // уже другая смена — следит её проверка
+                        !alive(old) -> {
+                            boxService?.resetNetwork()
+                            com.zen.blaster.core.Blackbox.note("♻️ Прежняя сеть пропала — сбросил её соединения")
+                        }
+                        System.currentTimeMillis() - since < 60_000L -> watchOld(old, now, since)
+                    }
+                }, 5_000L)
             }
         }
         netCallback = cb
