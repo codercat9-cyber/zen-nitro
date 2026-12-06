@@ -62,6 +62,8 @@ object CoreAutopsy {
         if (!enabled) return
         // Свои строки клиента («⚠️ Прогрев Xray не прошёл…») — не ядро: их не разбираем.
         if (text.startsWith("⚠️") || text.startsWith("✅") || text.startsWith("🔬")) return
+        // След нашей же проверки SOCKS Xray (см. CoreNoise) — разбирать нечего.
+        if (text.contains("failed to read username and password for authentication")) return
         val k = kind(text) ?: return
         // «report handshake success» — не сеть, а приложение на телефоне.
         val local = text.contains("report handshake success")

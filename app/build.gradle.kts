@@ -24,8 +24,8 @@ android {
         buildConfigField("boolean", "STEALTH", stealth.toString())
         minSdk = 24                 // Android 7.0 (VpnService + современные протоколы)
         targetSdk = 34
-        versionCode = 48
-        versionName = "3.9.6"
+        versionCode = 49
+        versionName = "3.9.7"
         // Ядро sing-box (libbox.aar) — нативные .so под эти ABI.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

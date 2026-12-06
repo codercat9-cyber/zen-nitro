@@ -171,6 +171,14 @@ class MainActivity : ComponentActivity() {
     // Номер попытки подключения. По нему сторож отката понимает, что за время
     // ожидания человек уже начал другое подключение, и молча уходит.
     private var connectAttempt = 0
+    // Тормоз шторма переподключений (см. toggleConnect).
+    private var stormKey = ""
+    private val stormTimes = mutableListOf<Long>()
+    private var stormBackoff = 0L
+    private var stormLastAt = 0L
+    // Когда подборщик последний раз решал за эту ноду (см. tuneForConnect).
+    private var tuneLastKey = ""
+    private var tuneLastAt = 0L
 
     // Нода, которая только что отказалась подниматься с подменённым именем.
     // Если без подмены она встанет, человек должен об этом узнать: значит
@@ -1621,6 +1629,39 @@ class MainActivity : ComponentActivity() {
                 node.copy(insecure = true) else node
         }
         if (vpnOn && n == null) { log("❌ Сервер не выбран"); return }
+        // ТОРМОЗ ОТ ШТОРМА ПЕРЕПОДКЛЮЧЕНИЙ (06.12.2026).
+        //
+        // 02.12 11:05 «Каскад Sweden» — 25 попыток за 14 с, каждая «прервано».
+        // ТСПУ за такое наказывает: больше трёх рукопожатий к одному имени
+        // подряд — заморозка ~120 с, а смена отпечатка во время заморозки —
+        // до 600 с на весь узел (Хабр 1047442, net4people #490). Кто бы ни звал
+        // переподключение (откат ядра, подмена имени, выбор ноды, сторож),
+        // одна и та же нода не чаще трёх раз за 10 с; дальше пауза растёт
+        // 2 → 4 → 8 → … → 30 с.
+        if (force && n != null) {
+            val key = keyOf(n)
+            val now = System.currentTimeMillis()
+            if (key != stormKey) { stormKey = key; stormTimes.clear() }
+            stormTimes.removeAll { now - it > 10_000L }
+            if (stormTimes.size >= 3) {
+                stormBackoff = (stormBackoff * 2).coerceIn(2_000L, 30_000L)
+                val wait = stormBackoff
+                log("🧯 «${n.name}»: ${stormTimes.size} попытки за 10 с — пауза ${wait / 1000} с, " +
+                    "чтобы ТСПУ не заморозил узел за шторм рукопожатий")
+                com.zen.blaster.core.Blackbox.note("🧯 тормоз шторма: «${n.name}» пауза ${wait / 1000} с")
+                stormTimes.clear()
+                connState.intValue = 1
+                val gen = ++connectAttempt
+                lifecycleScope.launch {
+                    kotlinx.coroutines.delay(wait)
+                    if (gen == connectAttempt && connState.intValue == 1)
+                        toggleConnect(force = true, forceXray = forceXray, noFront = noFront, noChain = noChain)
+                }
+                return
+            }
+            if (stormTimes.isEmpty() && now - stormLastAt > 60_000L) stormBackoff = 0L
+            stormTimes.add(now); stormLastAt = now
+        }
         // Подключаем ровно эту ноду — она и есть выбор, и она же в туннеле.
         if (vpnOn && n != null) { prefs.selectedKey = keyOf(n); prefs.connectedKey = keyOf(n) }
         if (vpnOn && n != null && !n.supported()) {
@@ -2689,11 +2730,24 @@ class MainActivity : ComponentActivity() {
         if (pick != null) {
             if (prefs.autoTune == "auto") {
                 arm = pick.arm
+                // ОТПЕЧАТОК НЕ МЕНЯЕМ ВО ВРЕМЯ ЗАМОРОЗКИ (06.12.2026). Смена
+                // отпечатка, пока ТСПУ держит узел замороженным, продлевает
+                // штраф до 600 с на ВЕСЬ узел (Хабр 1047442). Ту же ноду
+                // поднимали меньше 10 минут назад — отпечаток прежний, менять
+                // можно только нарезку и mux.
+                val key = keyOf(n)
+                if (arm.fp != base.fp && key == tuneLastKey &&
+                    System.currentTimeMillis() - tuneLastAt < 10 * 60_000L) {
+                    arm = arm.copy(fp = base.fp)
+                    log("🤖 Подборщик: отпечаток не трогаю — эту ноду поднимали меньше 10 мин назад, " +
+                        "смена отпечатка во время заморозки ТСПУ продлевает её")
+                }
                 com.zen.blaster.core.AutoTune.applyArm(arm)
                 log("🤖 Подборщик: на этом подключении ${arm.text()} — ${pick.why}")
             } else log("🤖 Подборщик советует: ${pick.arm.text()} — ${pick.why}. " +
                 "Поставить самому — Настройки → Соединение")
         }
+        tuneLastKey = keyOf(n); tuneLastAt = System.currentTimeMillis()
         prefs.tuneCtx = com.zen.blaster.core.AutoTune.context(carrier, cls, hour)
         prefs.tuneArm = arm.key
         prefs.tuneByTuner = arm != base

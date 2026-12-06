@@ -63,3 +63,50 @@ class Hy2MaskOrderTest {
         }
     }
 }
+
+// Кольчуга против резки UDP (06.12.2026): поток Hysteria2 меняется ВСЕГДА — новый
+// исходный порт (новая четвёрка для ТСПУ), даже у ноды с одним портом.
+class Hy2ChainmailTest {
+    private fun node(hop: String) = com.zen.blaster.model.Node("Hysteria2", "hy2", "203.0.113.27", 443, auth = "s",
+        sni = "hy.example.com", obfs = "salamander", obfsPw = "pw", hopPorts = hop, alpn = "h3")
+
+    private fun xrayHop(n: com.zen.blaster.model.Node): org.json.JSONObject {
+        val udp = XrayEngine.buildConfig(n, armor = true, fp = "chrome").getJSONArray("outbounds").getJSONObject(0)
+            .getJSONObject("streamSettings").getJSONObject("finalmask").getJSONArray("udp")
+        return udp.getJSONObject(udp.length() - 1).also { assertEquals("udphop", it.getString("type")) }
+            .getJSONObject("settings")
+    }
+
+    @Test fun xraySinglePortStillHopsLocal() {
+        val s = xrayHop(node(""))
+        assertEquals("intervalLocal", s.getString("mode"))
+        assertEquals("10-25", s.getString("interval"))
+        assertFalse(s.has("remotePorts"))
+    }
+
+    @Test fun xrayRangeHopsBoth() {
+        val s = xrayHop(node("20000-30000"))
+        assertEquals("intervalLocal,intervalRemote", s.getString("mode"))
+        assertEquals("20000-30000", s.getString("remotePorts"))
+    }
+
+    private fun boxHy2(n: com.zen.blaster.model.Node): org.json.JSONObject {
+        val cfg = org.json.JSONObject(ConfigBuilder.build(n, geoRouting = false, ipv6 = false, vpnEnabled = true,
+            dpiEnabled = false, armor = true, viaXray = false).toString())
+        val outs = cfg.getJSONArray("outbounds")
+        return (0 until outs.length()).map { outs.getJSONObject(it) }.first { it.optString("type") == "hysteria2" }
+    }
+
+    @Test fun singboxSinglePortBecomesRange() {
+        val o = boxHy2(node(""))
+        assertFalse(o.has("server_port"))
+        assertEquals("443:443", o.getJSONArray("server_ports").getString(0))
+        assertEquals("10s", o.getString("hop_interval"))
+        assertEquals("25s", o.getString("hop_interval_max"))
+    }
+
+    @Test fun singboxKeepsProviderRange() {
+        val o = boxHy2(node("20000-30000"))
+        assertEquals("20000:30000", o.getJSONArray("server_ports").getString(0))
+    }
+}

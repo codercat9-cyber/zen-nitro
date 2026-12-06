@@ -640,38 +640,43 @@ object ConfigBuilder {
                     })
                 if (n.obfs.isNotEmpty())
                     out.put("obfs", JSONObject().put("type", n.obfs).put("password", n.obfsPw))
-                // Порт-хоппинг: нода живёт не на одном порту, а на диапазоне и
-                // прыгает по нему. Провайдеры включают его как раз там, где
-                // операторы режут по номеру порта, — то есть ровно в наших
-                // условиях. Диапазон «20000-50000» ядро ждёт как «20000:50000».
-                if (n.hopPorts.isNotEmpty()) {
-                    val ranges = n.hopPorts.split(",").mapNotNull { r ->
-                        val t = r.trim()
-                        when {
-                            t.contains('-') -> {
-                                val a = t.substringBefore('-').trim().toIntOrNull()
-                                val b = t.substringAfter('-').trim().toIntOrNull()
-                                if (a != null && b != null) "$a:$b" else null
-                            }
-                            t.toIntOrNull() != null -> "$t:$t"
-                            else -> null
+                // КОЛЬЧУГА ПРОТИВ РЕЗКИ UDP (06.12.2026) — смена потока ВСЕГДА,
+                // даже если у ноды один порт.
+                //
+                // ТСПУ режет UDP не «вообще», а поток: заблокированная
+                // четвёрка «наш IP:порт → сервер IP:порт» молчит 420 с, на любых
+                // портах (FOCI 2026, net4people #654), а свежий поток к тому же
+                // серверу проходит. Журнал 01–06.12: «UDP до Bypass-hy2-AT
+                // режут» 17 раз, и через секунду-другую канал оживал сам.
+                //
+                // sing-box на каждом прыжке открывает НОВЫЙ сокет (sing-quic
+                // hysteria/hop.go: dialFunc → новый исходный порт), старый
+                // дослушивает хвост — разрыва пути нет. Раньше прыгали только
+                // ноды с диапазоном портов от провайдера; теперь одиночный порт
+                // идёт как диапазон «p:p» — сервер тот же, исходный порт новый,
+                // для ТСПУ это новая четвёрка. Проверено 06.12 на ПК: сервер
+                // sing-box 1.14.6 и оригинальный hysteria 2.10, прыжок каждые
+                // 5 с, 6 МБ за 20 с — файл цел, пять исходных портов.
+                //
+                // Интервал случайный (10–25 с): ровный шаг — тоже примета. На
+                // медленной сети первые пакеты после прыжка дороже — реже.
+                val ranges = n.hopPorts.split(",").mapNotNull { r ->
+                    val t = r.trim()
+                    when {
+                        t.contains('-') -> {
+                            val a = t.substringBefore('-').trim().toIntOrNull()
+                            val b = t.substringAfter('-').trim().toIntOrNull()
+                            if (a != null && b != null) "$a:$b" else null
                         }
+                        t.toIntOrNull() != null -> "$t:$t"
+                        else -> null
                     }
-                    if (ranges.isNotEmpty()) {
-                        // server_port и server_ports вместе ядро не принимает.
-                        out.remove("server_port")
-                        out.put("server_ports", JSONArray(ranges))
-                        // Как часто прыгать. Разрыва пути прыжок не даёт —
-                        // ядро подсовывает quic-go постоянный адрес, — но для
-                        // NAT оператора каждый прыжок это НОВЫЙ поток, и запись
-                        // в трансляторе заводится не мгновенно. Первые пакеты
-                        // после прыжка теряются, а на узком канале одна потеря
-                        // стоит секунды ожидания. На быстрой сети тридцати
-                        // секунд не жалко, на медленной это десятая часть
-                        // времени в нокауте — растягиваем вчетверо.
-                        out.put("hop_interval", if (slowLink) "120s" else "30s")
-                    }
-                }
+                }.ifEmpty { listOf("${n.port}:${n.port}") }
+                // server_port и server_ports вместе ядро не принимает.
+                out.remove("server_port")
+                out.put("server_ports", JSONArray(ranges))
+                out.put("hop_interval", if (slowLink) "40s" else "10s")
+                out.put("hop_interval_max", if (slowLink) "90s" else "25s")
                 // Заявленные скорости переключают Hysteria2 с BBR на Brutal:
                 // ядро держит темп, а не сбрасывает его на каждой потере пакета.
                 // На мобильной сети, где потери постоянны, это и есть разница

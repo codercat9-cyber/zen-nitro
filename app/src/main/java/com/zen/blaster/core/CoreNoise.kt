@@ -20,7 +20,10 @@ object CoreNoise {
     // «software caused connection abort» и «missing default interface» (пересадка сети).
     private val BENIGN = Regex("(?i)endpoint not connected|failed to handle UDP input|" +
         "use of closed network connection|context canceled|Connection closed immediately|deprecated|" +
-        "report handshake success|software caused connection abort|missing default interface")
+        "report handshake success|software caused connection abort|missing default interface|" +
+        // 06.12: наша же проверка SOCKS Xray (CoreAutopsy) здоровается и уходит —
+        // Xray пишет это ошибкой, а разбор потом разбирал сам себя.
+        "failed to read username and password for authentication > EOF")
 
     fun benign(s: String): Boolean = BENIGN.containsMatchIn(s)
 }

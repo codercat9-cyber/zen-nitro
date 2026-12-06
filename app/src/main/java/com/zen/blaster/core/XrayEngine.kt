@@ -543,10 +543,19 @@ object XrayEngine {
             val t = r.trim().replace(':', '-')
             if (Regex("^\\d+(-\\d+)?$").matches(t)) t else null
         }
-        if (hop.isNotEmpty())
-            masks.put(JSONObject().put("type", "udphop").put("settings", JSONObject()
-                .put("mode", "intervalRemote").put("interval", "30-60")
-                .put("remotePorts", hop.joinToString(","))))
+        // КОЛЬЧУГА ПРОТИВ РЕЗКИ UDP (06.12.2026): смена потока всегда, см.
+        // ConfigBuilder (Hysteria2). Было только intervalRemote — прыгал порт
+        // СЕРВЕРА, а исходный порт телефона жил весь сеанс, и у нод с одним
+        // портом смены не было вовсе. intervalLocal — новый сокет на каждом
+        // прыжке (finalmask/udphop/conn.go: hop → dialer.DialUDP), то есть новая
+        // четвёрка для ТСПУ; старый сокет дослушивает хвост. Проверено на ПК:
+        // Xray 26.11.9 → сервер sing-box 1.14.6 и hysteria 2.10, прыжок 5 с —
+        // загрузка цела.
+        val hopSettings = JSONObject()
+            .put("mode", if (hop.isNotEmpty()) "intervalLocal,intervalRemote" else "intervalLocal")
+            .put("interval", "10-25")
+        if (hop.isNotEmpty()) hopSettings.put("remotePorts", hop.joinToString(","))
+        masks.put(JSONObject().put("type", "udphop").put("settings", hopSettings))
         val stream = JSONObject().put("network", "hysteria")
             .put("hysteriaSettings", JSONObject().put("version", 2).put("auth", n.auth))
             .put("security", "tls").put("tlsSettings", tls)
