@@ -32,6 +32,20 @@ object LightHello {
 
     const val LIGHT = "edge"
 
+    // ПОСТКВАНТОВОЕ ПРИВЕТСТВИЕ ПО ТРЕБОВАНИЮ СЕРВЕРА (07.12.2026). С версии от
+    // 08.09.2026 (Xray ≥ 26.9) сервер REALITY отвергает приветствие без
+    // X25519MLKEM768 («reject outdated/strange Client Hello») и отдаёт клиенту
+    // настоящий сайт: Xray пишет «REALITY: received real certificate», sing-box —
+    // «reality verification failed». Проверено на стенде: сервер Xray 26.11.9
+    // пускает только chrome; hellochrome_120, edge и ios — нет. ТСПУ так не
+    // делает (он глушит, а не подставляет сайт), значит приветствие дошло.
+    // Такой ноде — полный Chrome с ML-KEM, остальным по-прежнему лёгкое.
+    // pqNow ставит MainActivity на подъём ноды (Prefs.pqNodes или проба).
+    @Volatile var pqNow = false
+
+    fun pqRefused(line: String): Boolean =
+        line.contains("REALITY: received real certificate") || line.contains("reality verification failed", ignoreCase = true)
+
     private val HEAVY_REALITY = setOf("chrome", "firefox", "safari", "random", "randomized", "")
     private val HEAVY_TLS = setOf("firefox", "safari", "random", "randomized")
 
@@ -52,7 +66,7 @@ object LightHello {
             val fp = utls.optString("fingerprint").lowercase()
             val reality = tls.optJSONObject("reality")?.optBoolean("enabled") == true
             if (!heavy(fp, reality)) continue
-            if (allowHeavy && fp in setOf("chrome", "firefox")) continue
+            if ((allowHeavy || (pqNow && reality)) && fp in setOf("chrome", "firefox")) continue
             utls.put("fingerprint", LIGHT)
             done += "${o.optString("tag")}: ${fp.ifEmpty { "по умолчанию" }} → $LIGHT"
         }

@@ -186,6 +186,17 @@ class Prefs(context: Context) {
     var tuneByTuner: Boolean
         get() = sp.getBoolean("tuneByTuner", false)
         set(v) = sp.edit().putBoolean("tuneByTuner", v).apply()
+    // ШЕЙПЕР (core/Shaper, с 3.9.8 вместо подборщика; режим — тот же autoTune):
+    // опыт [[контекст, форма, награда]…], текущий сеанс и счёт спасений на лету.
+    var shapeLog: String
+        get() = sp.getString("shapeLog", "[]") ?: "[]"
+        set(v) = sp.edit().putString("shapeLog", v).apply()
+    var shapePending: String
+        get() = sp.getString("shapePending", "") ?: ""
+        set(v) = sp.edit().putString("shapePending", v).apply()
+    var shapeSaves: Int
+        get() = sp.getInt("shapeSaves", 0)
+        set(v) = sp.edit().putInt("shapeSaves", v).apply()
 
     // Лимиты подписок (Quotas): {адрес: [потрачено, всего, конец, когда узнали]}.
     var subQuotas: String
@@ -662,6 +673,18 @@ class Prefs(context: Context) {
         val cur = xrayNodes()
         if (key in cur) return
         sp.edit().putString("xrayNodes", (cur + key).toList().takeLast(200).joinToString("\n")).apply()
+    }
+
+    // Ноды (адрес:порт), чей сервер REALITY требует постквантовое приветствие
+    // (LightHello.pqNow). Пишем, только когда нода встала с полным Chrome.
+    fun pqNodes(): Set<String> =
+        (sp.getString("pqNodes", "") ?: "").split("\n").filter { it.isNotEmpty() }.toSet()
+
+    fun rememberPqNode(key: String) {
+        if (key.isEmpty()) return
+        val cur = pqNodes()
+        if (key in cur) return
+        sp.edit().putString("pqNodes", (cur + key).toList().takeLast(500).joinToString("\n")).apply()
     }
 
     fun forgetXrayNode(key: String) {

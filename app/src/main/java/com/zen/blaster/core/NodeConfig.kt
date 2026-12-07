@@ -70,6 +70,7 @@ object NodeConfig {
     // То же, что собирает плитка и обычное подключение без откатов.
     fun build(ctx: Context, prefs: Prefs, n: Node): Pair<String, String> {
         prefs.applyTuning()
+        LightHello.pqNow = (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) && "${n.addr}:${n.port}" in prefs.pqNodes()
         val dpiOn = prefs.dpiEnabled
         val viaXray = prefersXray(ctx, prefs, n)
         val fp = if (prefs.armor) ConfigBuilder.pickFingerprint() else ""

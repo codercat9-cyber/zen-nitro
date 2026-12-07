@@ -53,7 +53,7 @@ object XrayEngine {
     @Volatile var memLimitMb = 0
     @Volatile var gogc = 100
     @Volatile var allowHeavy = false
-    fun xrayFp(fp: String, reality: Boolean): String = when (fp.lowercase()) {
+    fun xrayFp(fp: String, reality: Boolean): String = if (reality && LightHello.pqNow) "chrome" else when (fp.lowercase()) {
         "chrome", "firefox", "safari" -> if (allowHeavy) fp else LIGHT_FP
         "", "edge", "random", "randomized" -> LIGHT_FP
         "android" -> if (reality) LIGHT_FP else "android"

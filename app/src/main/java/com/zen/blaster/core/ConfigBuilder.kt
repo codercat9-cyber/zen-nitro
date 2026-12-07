@@ -580,6 +580,8 @@ object ConfigBuilder {
                     val useFp = (if (armor && fp.isNotEmpty()) fp else n.fp.ifEmpty { "edge" })
                         // «android» (OkHttp, Android 11) не умеет TLS 1.3 — Reality с ним не встанет.
                         .let { if (n.pbk.isNotEmpty() && it == "android") "edge" else it }
+                        // Сервер REALITY ≥ 26.9 пускает только с постквантовым ключом (LightHello.pqNow).
+                        .let { if (n.pbk.isNotEmpty() && LightHello.pqNow) "chrome" else it }
                     val front = frontable(n, frontDomain)
                     val sni = if (front) frontDomain
                               else n.sni.ifEmpty { if (n.host.isNotEmpty()) n.host else n.addr }

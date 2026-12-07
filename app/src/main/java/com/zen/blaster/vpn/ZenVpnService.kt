@@ -615,7 +615,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 lastRefused = refusal.isNotEmpty()
                 com.zen.blaster.core.Blackbox.outcome(false, refusal.ifEmpty {
                     "ядро поднялось, но канал не отвечает (сервер молчит либо ответ режут)" })
-                com.zen.blaster.core.AutoTune.reportSession(com.zen.blaster.core.Prefs(this), false)?.let { say(it) }
+                com.zen.blaster.core.Shaper.handshake(com.zen.blaster.core.Prefs(this), false, com.zen.blaster.core.Shaper.bytesNow())?.let { say(it) }
                 Stats.stage.value = ""
                 // Туннель уже работал — значит человек подключён и ждёт связи, а
                 // не объяснений. Продолжаем долбиться под капотом; kill switch
@@ -684,7 +684,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             }
             com.zen.blaster.core.Blackbox.outcome(true,
                 if (verifyNote.isEmpty()) "канал проверен" else "канал есть, но $verifyNote")
-            com.zen.blaster.core.AutoTune.reportSession(com.zen.blaster.core.Prefs(this), true)?.let { say(it) }
+            com.zen.blaster.core.Shaper.handshake(com.zen.blaster.core.Prefs(this), true, com.zen.blaster.core.Shaper.bytesNow())?.let { say(it) }
             startStats(tag)
             updateNotif(null)
         } catch (t: Throwable) {
@@ -834,11 +834,11 @@ class ZenVpnService : VpnService(), PlatformInterface {
 
     // Отпечаток, потяжелевший в sing-box 1.14.6, — на лёгкий (core/LightHello.kt).
     // Тяжёлым оставляем только ЯВНЫЙ выбор человека в настройках: XrayEngine.allowHeavy
-    // ставит и ИИ-подборщик, перебирая отпечатки (AutoTune.applyArm), а его «chrome»
-    // на 1.14.4 для Reality был лёгким — так и оставляем.
+    // не ставит никто, кроме человека: шейпер (core/Shaper) берёт только лёгкие
+    // отпечатки — Chrome 120 и iOS.
     private fun lightHello(config: String): String {
         val (out, done) = com.zen.blaster.core.LightHello.apply(config,
-            com.zen.blaster.core.Prefs(this).tlsFpChoice in setOf("chrome", "firefox"))
+            com.zen.blaster.core.Prefs(this).tlsFpChoice in setOf("chrome", "firefox") || com.zen.blaster.core.LightHello.pqNow)
         if (done.isNotEmpty()) say("🪶 Отпечаток ${done.joinToString(", ")}: в sing-box 1.14.6 с ним " +
             "постквантовый ключ, приветствие 1,5–1,9 КБ двумя пакетами — такие ТСПУ глушит")
         return out
@@ -881,6 +881,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // ещё открыт, значит туннель гасят до исхода — так и пишем, иначе в
         // журнале останется поклёп на ноду.
         com.zen.blaster.core.Blackbox.abandon("туннель остановлен")
+        com.zen.blaster.core.Shaper.end(com.zen.blaster.core.Prefs(this), com.zen.blaster.core.Shaper.bytesNow())?.let { say(it) }
         // Сразу помечаем поколение устаревшим: поток, который сейчас поднимает
         // туннель, увидит это и выйдет, не трогая ни уведомление, ни состояние.
         epoch.incrementAndGet()
@@ -1595,6 +1596,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // мёртвыми — сбрасываем их сразу, чтобы приложения переоткрыли.
     private fun netBack() {
         deadSince = 0L
+        com.zen.blaster.core.Shaper.recovered(com.zen.blaster.core.Prefs(this))?.let { say(it); com.zen.blaster.core.Blackbox.note(it) }
         if (com.zen.blaster.core.WatchBrain.hasPending) com.zen.blaster.core.WatchBrain.recovered(com.zen.blaster.core.Prefs(this))
         if (!netDeadSaid) return
         netDeadSaid = false
@@ -1606,7 +1608,19 @@ class ZenVpnService : VpnService(), PlatformInterface {
 
     // Мягкая встряска: туннель и TUN остаются, приложения ничего не теряют.
     private fun softRecover(why: String) {
-        com.zen.blaster.core.AutoTune.reportSession(com.zen.blaster.core.Prefs(this), false)?.let { say(it) }
+        // ШЕЙПЕР: канал замёрз — награда прошлой форме и новая форма на конфиг
+        // Xray до его перезапуска. Нода и отпечаток те же, TUN не рвём. Сеть
+        // мертва и мимо туннеля — форма ни при чём, её не судим и не меняем.
+        if (deadSince == 0L) com.zen.blaster.core.Shaper.reshape(com.zen.blaster.core.Prefs(this), xrayConfig,
+            com.zen.blaster.core.Shaper.bytesNow())?.let { rs ->
+            rs.config?.let { c ->
+                xrayConfig = c
+                com.zen.blaster.core.Prefs(this).lastXray = c
+                com.zen.blaster.core.Shaper.reshapedAt = System.currentTimeMillis()
+            }
+            rs.say.forEach { say(it) }
+            rs.say.lastOrNull()?.let { com.zen.blaster.core.Blackbox.note(it) }
+        }
         boxService?.resetNetwork()
         com.zen.blaster.core.Resolver.forgetAll()
         val xc = xrayConfig
@@ -1855,6 +1869,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         val built = try { com.zen.blaster.core.NodeConfig.build(this, prefs, next) } catch (t: Throwable) {
             say("⚠️ Не собрал конфиг «${next.name}»: ${t.message}"); failedNodes += com.zen.blaster.core.NodeConfig.traitKey(next); return
         }
+        // Другая нода — сеанс формы закрыт; её форму шейпер не трогает (поднял не человек).
+        com.zen.blaster.core.Shaper.end(prefs, com.zen.blaster.core.Shaper.bytesNow())
         val was = Stats.server.value
         prefs.rememberCarrierLoss(com.zen.blaster.core.NetInfo.carrierKey(this), curKey, lost = true)
         prefs.lastConfig = built.first
