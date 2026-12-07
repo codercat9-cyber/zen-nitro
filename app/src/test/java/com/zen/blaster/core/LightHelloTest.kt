@@ -69,4 +69,37 @@ class LightHelloTest {
         assertEquals("edge", proxy.getJSONObject("tls").getJSONObject("utls").getString("fingerprint"))
         assertEquals(listOf("proxy: chrome → edge"), done)
     }
+
+    // Сервер REALITY ≥ 26.9 пускает только с X25519MLKEM768 (07.12.2026): ноде с
+    // таким требованием — полный Chrome во всех трёх местах, остальным — лёгкое.
+    @Test fun pqNodeGetsFullChromeEverywhere() {
+        val r = Node("VLESS", "r", "1.2.3.4", 443, uuid = "11111111-2222-3333-4444-555555555555", sni = "www.microsoft.com",
+            pbk = "Q3VyZTI1NTE5UHViS2V5MDEyMzQ1Njc4OWFiY2RlZmc", sid = "ab12", security = "reality", flow = "xtls-rprx-vision")
+        fun xFp() = XrayEngine.buildConfig(r, armor = true, fp = "edge").getJSONArray("outbounds")
+            .let { a -> (0 until a.length()).map { a.getJSONObject(it) }.first { it.optString("tag") == "proxy" } }
+            .getJSONObject("streamSettings").getJSONObject("realitySettings").getString("fingerprint")
+        fun bFp() = JSONObject(ConfigBuilder.build(r, geoRouting = false, ipv6 = false, vpnEnabled = true,
+            dpiEnabled = false, armor = true, viaXray = false, proxyMode = false).toString())
+            .getJSONArray("outbounds").let { a -> (0 until a.length()).map { a.getJSONObject(it) }.first { it.optString("tag") == "proxy" } }
+            .getJSONObject("tls").getJSONObject("utls").getString("fingerprint")
+        try {
+            ConfigBuilder.deviceFp = "edge"
+            LightHello.pqNow = false
+            assertEquals(XrayEngine.LIGHT_FP, xFp())
+            assertEquals("edge", bFp())
+            assertEquals("edge", fpOf(LightHello.apply(out("chrome", reality = true), allowHeavy = false).first))
+            LightHello.pqNow = true
+            assertEquals("chrome", xFp())
+            assertEquals("chrome", bFp())
+            assertEquals("chrome", fpOf(LightHello.apply(out("chrome", reality = true), allowHeavy = false).first))
+            // Без Reality требование ни при чём.
+            assertEquals("edge", fpOf(LightHello.apply(out("firefox", reality = false), allowHeavy = false).first))
+        } finally { LightHello.pqNow = false; ConfigBuilder.deviceFp = "" }
+    }
+
+    @Test fun pqRefusalIsRecognized() {
+        assertTrue(LightHello.pqRefused("2026/12/07 19:59:56 [Error] [925752871] transport/internet/reality: REALITY: received real certificate (potential MITM or redirection)"))
+        assertTrue(LightHello.pqRefused("ERROR connection: open outbound connection: reality verification failed"))
+        assertTrue(!LightHello.pqRefused("dial tcp 1.2.3.4:443: i/o timeout"))
+    }
 }

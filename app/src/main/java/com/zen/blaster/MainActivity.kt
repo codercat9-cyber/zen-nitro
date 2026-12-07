@@ -179,6 +179,7 @@ class MainActivity : ComponentActivity() {
     // Когда подборщик последний раз решал за эту ноду (см. tuneForConnect).
     private var tuneLastKey = ""
     private var tuneLastAt = 0L
+    private var tuneLastShape = ""
 
     // Нода, которая только что отказалась подниматься с подменённым именем.
     // Если без подмены она встанет, человек должен об этом узнать: значит
@@ -240,6 +241,11 @@ class MainActivity : ComponentActivity() {
     @Volatile private var coreRejected = false
     // Xray получил от сервера настоящий сертификат вместо Reality (ключи не сходятся).
     @Volatile private var xrayRealCert = false
+    // Проба той же ноды с полным Chrome (сервер REALITY ≥ 26.9 требует постквантовый
+    // ключ, см. core/LightHello.pqNow). Запоминаем ноду, только если встала.
+    private var pqAttemptFor = ""
+    // Ноде уже давали полный Chrome на этом нажатии: второй раз в каскаде откатов не пробуем.
+    private var pqTriedFor = ""
     private var attemptForceXray: Boolean? = null
 
     // Примета для ПОМЕТОК О ПОВЕДЕНИИ ноды — без имени.
@@ -502,6 +508,12 @@ class MainActivity : ComponentActivity() {
             // могут прекрасно. Без этой отметки такая нода выглядела бы в
             // списке ровно как мёртвая.
             if (on && engine.intValue != 1) nodes.getOrNull(selected.intValue)?.let { n ->
+                if (pqAttemptFor == keyOf(n)) {
+                    prefs.rememberPqNode(traitKey(n))
+                    log("🔑 «${n.name}» встала с полным Chrome — запомнил: этой ноде постквантовое приветствие сразу")
+                    com.zen.blaster.core.Blackbox.note("🔑 «${n.name}» встала только с постквантовым приветствием (сервер REALITY ≥ 26.9)")
+                }
+                pqAttemptFor = ""
                 prefs.rememberCarrierWin(com.zen.blaster.core.NetInfo.carrierKey(this), traitKey(n))
                 prefs.rememberCarrierLoss(com.zen.blaster.core.NetInfo.carrierKey(this), traitKey(n), lost = false)
                 // Встала на встроенном Xray, а на модуле — нет: модулю провал.
@@ -529,7 +541,7 @@ class MainActivity : ComponentActivity() {
                     false -> { prefs.forgetXrayNode(traitKey(n)); prefs.rememberSingboxNode(traitKey(n)) }
                     null -> {}
                 }
-                cascadeTried.clear(); cascadeIdle = 0
+                cascadeTried.clear(); cascadeIdle = 0; pqTriedFor = ""
                 n.lastOkAt = System.currentTimeMillis()
                 n.silentTries = 0
                 prefs.cacheNodes(nodes)
@@ -1251,7 +1263,7 @@ class MainActivity : ComponentActivity() {
             showBattery.value = true
         }
         // Нажатие человека — новый каскад с чистого листа.
-        cascadeTried.clear(); cascadeIdle = 0
+        cascadeTried.clear(); cascadeIdle = 0; pqTriedFor = ""
         toggleConnect(force = false)
     }
 
@@ -1741,7 +1753,11 @@ class MainActivity : ComponentActivity() {
         if (pinned == 2 && !XrayEngine.available(this))
             log("⚠️ Выбран Xray, но его бинарник недоступен — иду через sing-box")
         prefs.applyTuning()     // переключатели настроек — в ядра, до сборки конфига
-        if (n != null) tuneForConnect(n)   // подборщик: отпечаток, нарезка, mux — не ноды
+        com.zen.blaster.core.LightHello.pqNow = n != null && (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) &&
+            (traitKey(n) in prefs.pqNodes() || pqAttemptFor == keyOf(n))
+        if (com.zen.blaster.core.LightHello.pqNow) log(if (pqAttemptFor == keyOf(n!!)) "🔑 Пробую ту же ноду с полным Chrome (X25519MLKEM768)"
+            else "🔑 Сервер «${n.name}» требует постквантовое приветствие (REALITY ≥ 26.9) — полный Chrome с X25519MLKEM768")
+        if (n != null) tuneForConnect(n, viaXray)   // шейпер: форма пакетов — не ноды
         // Разбор ошибок ядра (CoreAutopsy) узнаёт адрес ноды и шлёт ей её же имя.
         if (n != null) { com.zen.blaster.core.CoreAutopsy.nodeHost = n.addr
             com.zen.blaster.core.CoreAutopsy.nodeSniName = n.sni.ifEmpty { n.host } }
@@ -1821,7 +1837,10 @@ class MainActivity : ComponentActivity() {
             // приветствие, которое мы делаем похожим на обычный поход на сайт.
             // На стороне sing-box это уже так — приводим Xray к тому же.
             XrayEngine.buildConfig(n, prefs.armor, fp,
-                viaDpi = chainOn && !n.wlLike(), frontDomain = front, bait = bait).toString()
+                viaDpi = chainOn && !n.wlLike(), frontDomain = front, bait = bait).also { o ->
+                    // Форма от шейпера (tuneForConnect) — поверх собранного.
+                    com.zen.blaster.core.Shaper.live?.let { l -> com.zen.blaster.core.Shaper.applyXray(o, l.shape, l.space) }
+                }.toString()
         } else null
 
         val proxyMode = prefs.proxyMode
@@ -1943,7 +1962,6 @@ class MainActivity : ComponentActivity() {
                 if (gen != connectAttempt) return@launch      // уже другое подключение
                 if (connState.intValue == 2) return@launch    // поднялось, всё хорошо
                 val rejected = coreRejected && canFallback && !viaXray
-                if (rejected) log("⚡ Сервер не пустил sing-box (Reality) — сразу пробую Xray")
                 // КЛЮЧИ REALITY НЕ СХОДЯТСЯ — ПЕРЕСАДКИ НЕ ПОМОГУТ.
                 //
                 // 28.11 «ОБХОД № 11» (Пантера): Xray 9 с и 206 строк «REALITY:
@@ -1952,6 +1970,30 @@ class MainActivity : ComponentActivity() {
                 // встроенное вместо модуля, ни повтор без ByeDPI ключей не
                 // исправят — сразу дальше, как если бы второго ядра не было.
                 val deadKeys = xrayRealCert && viaXray
+                // НУЛЕВОЙ ОТКАТ — ПОСТКВАНТОВОЕ ПРИВЕТСТВИЕ (07.12.2026).
+                //
+                // «Настоящий сертификат» / «reality verification failed» бывают не
+                // только от сменившихся ключей: сервер REALITY с версии 08.09.2026
+                // (Xray ≥ 26.9) не узнаёт приветствие без X25519MLKEM768 — а оба наших
+                // лёгких (hellochrome_120, edge) без него. «ОБХОД № 11» 28.11 — ровно
+                // такой случай. Та же нода с полным Chrome различит: встала — запомним.
+                val pqTry = (deadKeys || coreRejected) && !com.zen.blaster.core.LightHello.pqNow &&
+                    (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) && pqTriedFor != keyOf(n)
+                if (pqTry) {
+                    log("🔑 Сервер REALITY не узнал лёгкое приветствие — новые серверы (Xray ≥ 26.9) требуют " +
+                        "постквантовый ключ. Та же нода, полный Chrome")
+                    com.zen.blaster.core.Blackbox.outcome(false,
+                        "сервер REALITY подставил настоящий сайт на лёгкое приветствие — повторяю ту же ноду с постквантовым")
+                    stopTunnel()
+                    kotlinx.coroutines.delay(900)
+                    connState.intValue = 1
+                    pqAttemptFor = keyOf(n); pqTriedFor = keyOf(n)
+                    toggleConnect(force = true, forceXray = forceXray,
+                        noFront = noFront, noChain = noChain)
+                    return@launch
+                }
+                if (pqAttemptFor == keyOf(n)) pqAttemptFor = ""
+                if (rejected) log("⚡ Сервер не пустил sing-box (Reality) — сразу пробую Xray")
                 if (deadKeys) log("⚡ Сервер ответил Xray настоящим сертификатом, а не Reality: ключи этой ноды " +
                     "не сходятся (сменились у провайдера или соединение увели) — второе ядро с теми же ключами не пробую")
 
@@ -2717,40 +2759,47 @@ class MainActivity : ComponentActivity() {
     }
     // Смена режима туннеля из любого места (окно «Режимы», настройки, терминал):
     // одно состояние на экране и переподъём, если уже подключены.
-    // ПОДБОРЩИК при подключении (core/AutoTune): решаем, с каким сочетанием
-    // отпечатка, нарезки и mux идти, и запоминаем — исход запишет служба.
-    private fun tuneForConnect(n: Node) {
-        prefs.tuneCtx = ""
-        val cls = com.zen.blaster.core.AutoTune.nodeClass(n) ?: return
-        val base = com.zen.blaster.core.AutoTune.Arm(prefs.tlsFpChoice, prefs.fragOn, prefs.muxOn)
+    // ШЕЙПЕР при подключении (core/Shaper, с 3.9.8 вместо подборщика AutoTune):
+    // решаем, в какой форме пойдут пакеты — нарезка, переброс, mux/xmux,
+    // прыжки UDP, лёгкий отпечаток, — и запоминаем; исход запишет служба.
+    // Форму на конфиг Xray кладёт сборка (Shaper.live), ноды не трогаем.
+    private fun tuneForConnect(n: Node, viaXray: Boolean) {
+        val sh = com.zen.blaster.core.Shaper
+        sh.live = null
+        val userHeavy = prefs.tlsFpChoice in setOf("chrome", "firefox") || com.zen.blaster.core.LightHello.pqNow
+        val sp = sh.space(n, prefs.antiMl, userHeavy, viaXray) ?: run {
+            // Не наша нода — прошлый сеанс закрываем, новый не открываем.
+            sh.end(prefs, sh.bytesNow()); return }
+        val base = sh.base(prefs.tlsFpChoice, prefs.fragOn, prefs.muxOn, userHeavy)
         val carrier = com.zen.blaster.core.NetInfo.carrierKey(this)
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-        val pick = com.zen.blaster.core.AutoTune.choose(prefs, n, carrier, hour, base)
-        var arm = base
+        val ctx = sh.context(carrier, sp.cls, hour)
+        // ОТПЕЧАТОК НЕ МЕНЯЕМ ВО ВРЕМЯ ЗАМОРОЗКИ (06.12.2026). Смена отпечатка,
+        // пока ТСПУ держит узел замороженным, продлевает штраф до 600 с на ВЕСЬ
+        // узел (Хабр 1047442). Ту же ноду поднимали меньше 10 минут назад —
+        // отпечаток прежний, менять можно остальное.
+        val key = keyOf(n)
+        val lockFp = key == tuneLastKey && System.currentTimeMillis() - tuneLastAt < 10 * 60_000L
+        val last = if (lockFp) sh.shapeOf(tuneLastShape) else null
+        val pick = if (prefs.autoTune == "off") null else try {
+            sh.pickFrom(sh.load(prefs), ctx, sp, base, last, lockFp, force = false, rnd = java.util.Random())
+        } catch (t: Throwable) { log("🧬 Шейпер споткнулся: ${t.message} — иду с твоими настройками"); null }
+        var shape = sh.clamp(if (lockFp && last != null) base.copy(fp = last.fp) else base, sp, base)
         if (pick != null) {
             if (prefs.autoTune == "auto") {
-                arm = pick.arm
-                // ОТПЕЧАТОК НЕ МЕНЯЕМ ВО ВРЕМЯ ЗАМОРОЗКИ (06.12.2026). Смена
-                // отпечатка, пока ТСПУ держит узел замороженным, продлевает
-                // штраф до 600 с на ВЕСЬ узел (Хабр 1047442). Ту же ноду
-                // поднимали меньше 10 минут назад — отпечаток прежний, менять
-                // можно только нарезку и mux.
-                val key = keyOf(n)
-                if (arm.fp != base.fp && key == tuneLastKey &&
-                    System.currentTimeMillis() - tuneLastAt < 10 * 60_000L) {
-                    arm = arm.copy(fp = base.fp)
-                    log("🤖 Подборщик: отпечаток не трогаю — эту ноду поднимали меньше 10 мин назад, " +
-                        "смена отпечатка во время заморозки ТСПУ продлевает её")
-                }
-                com.zen.blaster.core.AutoTune.applyArm(arm)
-                log("🤖 Подборщик: на этом подключении ${arm.text()} — ${pick.why}")
-            } else log("🤖 Подборщик советует: ${pick.arm.text()} — ${pick.why}. " +
-                "Поставить самому — Настройки → Соединение")
+                shape = pick.shape
+                log("🧬 Шейпер: ${shape.text(sp)} — ${pick.why}")
+            } else log("🧬 Шейпер советует: ${pick.shape.text(sp)} — ${pick.why}. Подбирать сам — Настройки → Соединение")
         }
-        tuneLastKey = keyOf(n); tuneLastAt = System.currentTimeMillis()
-        prefs.tuneCtx = com.zen.blaster.core.AutoTune.context(carrier, cls, hour)
-        prefs.tuneArm = arm.key
-        prefs.tuneByTuner = arm != base
+        if (sp.fp) when (shape.fp) {
+            "ios" -> { ConfigBuilder.deviceFp = "ios"; XrayEngine.allowHeavy = false }
+            "light" -> { ConfigBuilder.deviceFp = "edge"; XrayEngine.allowHeavy = false }
+        }
+        tuneLastKey = key; tuneLastAt = System.currentTimeMillis(); tuneLastShape = shape.key
+        val addr = "${n.addr}:${n.port}"
+        // begin закрывает прошлый сеанс (и его живую форму) — живую ставим после.
+        sh.begin(prefs, ctx, shape, byShaper = shape != base, bytes = sh.bytesNow(), sp = sp, base = base, node = addr)?.let { log(it) }
+        sh.live = com.zen.blaster.core.Shaper.Live(ctx, shape, sp, base, addr)
     }
 
     // ЛИМИТЫ ПОДПИСКИ маленькими цифрами (core/Quotas): «💾 37,6 из 50 ГБ · 📅 ещё
@@ -5422,14 +5471,16 @@ class MainActivity : ComponentActivity() {
         ToggleRow("Маскировка от ИИ-фильтра — убирает приметы туннеля, по которым учится " +
             "машинное обучение ТСПУ: keepalive вразнобой, Reality целым приветствием, Hysteria2 без " +
             "ровного темпа Brutal", prefs.antiMl) { prefs.antiMl = it }
-        ChoiceRow("🤖 Подборщик (отпечаток, нарезка, mux — ноды не трогает)", listOf("off" to "Выкл",
+        ChoiceRow("🧬 Шейпер — форма пакетов (нарезка, переброс, mux/xmux, прыжки UDP; ноды не трогает)", listOf("off" to "Выкл",
             "advise" to "Советовать", "auto" to "Подбирать сам"), prefs.autoTune) { prefs.autoTune = it; prefs.tuneMisses = 0 }
-        Text("Запоминает, какие сочетания живут на вашем операторе в это время суток, и при подключении " +
-            "ставит лучшее — только если ваше здесь уже падало. Меняет лишь при подключении, после 4 промахов " +
-            "подряд выключается сам. Что он знает — команда tune в терминале.", color = ZenGray, fontSize = 11.sp)
-        Text("🧽 Забыть всё, что выучил подборщик", color = ZenCyan, fontSize = 13.sp,
+        Text("Маленькая нейросеть (ансамбль из четырёх) учится на ваших сеансах: какая форма трафика живёт на " +
+            "вашем операторе и сколько везёт до заморозки. Новые формы выводит сама — скрещивает и мутирует " +
+            "лучшие. При подключении меняет ваше, только если оно здесь мёрзло; на заморозке канала пересобирает " +
+            "пакеты на лету — Xray с новой формой на том же порту, нода и отпечаток те же. 6 промахов подряд — " +
+            "выключается сам. Что он знает — команда shaper в терминале.", color = ZenGray, fontSize = 11.sp)
+        Text("🧽 Забыть всё, что выучил шейпер", color = ZenCyan, fontSize = 13.sp,
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                prefs.tuneStats = "{}"; prefs.tuneMisses = 0; toast("Подборщик начнёт с чистого листа")
+                prefs.tuneStats = "{}"; com.zen.blaster.core.Shaper.forget(prefs); toast("Шейпер начнёт с чистого листа")
             }.padding(vertical = 8.dp))
         ToggleRow("🧠 Умный сторож — учится, что возвращает канал на вашей сети: ждать, сбросить соединения, " +
             "встряхнуть Xray или переподнять туннель. Ноды не трогает, туннель не роняет, после 12 промахов " +
@@ -5798,7 +5849,7 @@ class MainActivity : ComponentActivity() {
                 "    auth on|off — логин и пароль на локальном прокси\n" +
                 "    theme neon|forest|lavender|ocean|peach|sakura|moss|graphite — цветовая тема (сразу)\n" +
                 "    antiml on|off — маскировка от ИИ-фильтра ТСПУ (убирает приметы туннеля)\n" +
-                "    tune off|advise|auto — подборщик: выключен, советует или подбирает сам\n" +
+                "    tune off|advise|auto — шейпер: выключен, советует или подбирает сам\n" +
                 "    brain on|off — умный сторож: сам выбирает, ждать, сбросить, встряхнуть или переподнять\n" +
                 "    fakeip on|off — быстрый DNS: новое имя сразу, без круга через туннель (~180 мс)\n" +
                 "    adblock on|off — блокировать рекламу и трекеры\n" +
@@ -5822,11 +5873,12 @@ class MainActivity : ComponentActivity() {
                 "ровный поток после окна наблюдения, а пачки не трогает. Тратит 50–200 МБ трафика.",
             "Понять, есть ли в ТСПУ поведенческий ИИ-фильтр — или режут просто адрес и сеть. Гонять в разное время и на разных нодах.",
             "hello   ·   hello 90"),
-        CliCmd("tune", "подборщик", "что выучил подборщик",
-            "Показывает режим подборщика и лучшие сочетания «отпечаток / нарезка / mux» для вашего оператора, " +
-                "вида ноды и времени суток — с числом удачных и неудачных подключений.",
-            "Понять, почему подборщик выбрал то, что выбрал. Ноды он не трогает. Режим: set tune auto|advise|off.",
-            "tune   ·   set tune advise"),
+        CliCmd("shaper", "шейпер", "что выучил шейпер",
+            "Показывает режим шейпера, опыт и спасения канала на лету, лучшие формы пакетов (нарезка, паузы, " +
+                "переброс, mux/xmux, прыжки UDP, отпечаток) для вашего оператора, вида ноды и времени суток — " +
+                "со средней наградой и числом сеансов. shaper forget — забыть опыт.",
+            "Понять, почему шейпер выбрал то, что выбрал. Ноды он не трогает. Режим: set tune auto|advise|off.",
+            "shaper   ·   tune   ·   set tune advise"),
         CliCmd("audit", "аудит", "самопроверка на утечки",
             "Стучится в локальные порты клиента без пароля, как чужое приложение (банк, MAX, телеметрия); " +
                 "проверяет, что в конфиге нет запасного выхода напрямую, IPv6 режется, окно переподъёма закрыто, " +
@@ -6031,11 +6083,18 @@ class MainActivity : ComponentActivity() {
                     com.zen.blaster.core.AiProbe.run(sec, say = { m -> runOnUiThread { out(m); log(m) } })
                 }
             }
-            "tune", "подборщик" -> {
-                out("режим: " + mapOf("off" to "выключен", "advise" to "советует", "auto" to "подбирает сам")[prefs.autoTune])
-                val s = com.zen.blaster.core.AutoTune.summary(prefs)
-                if (s.isEmpty()) out("пока ничего не выучил — нужны подключения к Reality/TLS/XHTTP-нодам")
-                else { out("лучшие сочетания (удачи/неудачи), отпечаток/нарезка/mux:"); s.forEach { out(it) } }
+            "shaper", "шейпер", "tune", "подборщик" -> {
+                if (arg.lowercase() == "forget") { com.zen.blaster.core.Shaper.forget(prefs); out("🧬 опыт шейпера забыт"); return }
+                out("🧬 шейпер: " + mapOf("off" to "выключен", "advise" to "советует", "auto" to "подбирает сам")[prefs.autoTune] +
+                    " · промахов подряд ${prefs.tuneMisses}/6")
+                com.zen.blaster.core.Shaper.live?.let { l ->
+                    out("сейчас: ${l.shape.text(l.space)}" +
+                        if (l.shape != l.base) " (твоё: ${l.base.text(l.space)})" else " — твои настройки")
+                }
+                val s = com.zen.blaster.core.Shaper.summary(prefs)
+                if (s.isEmpty()) out("пока ничего не выучил — нужны подключения к Reality/TLS/XHTTP/Hysteria2-нодам через Xray")
+                else { out("лучшие формы (средняя награда 0–1 × сеансов):"); s.forEach { out(it) } }
+                out("награда: 0 — не встала; 0,3+ — встала и замёрзла (чем позже, тем больше); 0,7+ — дожила без заморозки")
             }
             "audit", "аудит" -> {
                 out("проверяю…")
