@@ -51,6 +51,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         const val ACTION_FLOW = "com.zen.blaster.FLOW"
         // Перезапуск одного Xray на том же порту — «Освободить память ядра».
         const val ACTION_XRAY_RESPAWN = "com.zen.blaster.XRAY_RESPAWN"
+        // Шейпер: пересобрать форму пакетов сейчас, по просьбе человека (терминал «shaper now»).
+        const val ACTION_RESHAPE = "com.zen.blaster.RESHAPE"
         const val EXTRA_CONFIG = "config"
         const val EXTRA_DPI = "dpi"            // включать ли ByeDPI
         const val EXTRA_DPI_STRATEGY = "dpiStrategy"
@@ -354,6 +356,12 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 say("🧹 Перезапускаю Xray — освобождаю его память, туннель не трогаю")
                 XrayEngine.respawn(this, xc) { m -> sayCore(m) }
             } else say("🧹 Xray сейчас не работает — освобождать нечего")
+            if (!running) { stopSelf(); return START_NOT_STICKY }
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_RESHAPE) {
+            if (running) kotlin.concurrent.thread(name = "zen-reshape", isDaemon = true) { reshapeNow() }
+            else say("🧬 shaper now: туннель не поднят — пересобирать нечего")
             if (!running) { stopSelf(); return START_NOT_STICKY }
             return START_STICKY
         }
@@ -1605,6 +1613,32 @@ class ZenVpnService : VpnService(), PlatformInterface {
     }
     // Выход туннеля, через который считаем трафик (proxy или dpi-socks).
     @Volatile private var statsTag = "proxy"
+
+    // ПЕРЕСБОРКА ПО ПРОСЬБЕ (терминал «shaper now», как в C#-ядре): та же новая
+    // форма, что на заморозке, но прошлую не судим как замёрзшую. Xray — на том
+    // же порту, TUN не рвём, нода и отпечаток прежние.
+    private fun reshapeNow() {
+        val p = com.zen.blaster.core.Prefs(this)
+        val sh = com.zen.blaster.core.Shaper
+        val xc = xrayConfig
+        val rs = sh.reshape(p, xc, sh.bytesNow(), froze = false)
+        rs?.say?.forEach { say(it) }
+        val c = rs?.config
+        if (rs == null || c == null) {
+            if (rs == null) say("🧬 Пересобирать нечего: " + when {
+                p.autoTune != "auto" -> "шейпер не в режиме «подбирает сам» (set tune auto)"
+                xc == null -> "эта нода идёт не через Xray — на лету шейпер крутит только его"
+                sh.restore(p) == null -> "нода не его (белые списки, группа провайдера, AWG, TUIC) или сеанс не начат"
+                else -> "у этой ноды на лету крутить нечего"
+            })
+            return
+        }
+        xrayConfig = c
+        p.lastXray = c
+        val ok = XrayEngine.respawn(this, c) { m -> sayCore(m) }
+        say(if (ok) "🧬 Xray с новой формой на том же порту — TUN не рвали"
+            else "🧬 Xray с новой формой не поднялся: ${XrayEngine.lastError}")
+    }
 
     // Мягкая встряска: туннель и TUN остаются, приложения ничего не теряют.
     private fun softRecover(why: String) {

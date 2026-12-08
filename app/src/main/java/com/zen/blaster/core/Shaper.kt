@@ -506,10 +506,13 @@ object Shaper {
     // журнала; null — пересобирать нечего (не наша нода, выключен, не Xray).
     class Reshape(val config: String?, val shape: Shape?, val say: List<String>)   // config == null — только слова (стоп-кран)
 
-    fun reshape(p: Prefs, xrayConfig: String?, bytes: Long, rnd: java.util.Random = java.util.Random()): Reshape? {
+    // froze = false — по просьбе человека (терминал «shaper now»): прошлую форму не
+    // судим как замёрзшую, сеанс закрываем как обычный конец, спасением не считаем.
+    fun reshape(p: Prefs, xrayConfig: String?, bytes: Long, rnd: java.util.Random = java.util.Random(),
+                froze: Boolean = true): Reshape? {
         val lv = restore(p) ?: return null
         val say = mutableListOf<String>()
-        val fr = freeze(p, bytes)
+        val fr = if (froze) freeze(p, bytes) else null
         fr?.second?.let { say += it }
         val onlyWords = if (say.isEmpty()) null else Reshape(null, null, say)
         if (p.autoTune != "auto" || xrayConfig == null) return onlyWords
@@ -521,10 +524,12 @@ object Shaper {
             catch (_: Throwable) { null } ?: return onlyWords
         val cfg = applyXray(xrayConfig, pick.shape, sp)
         begin(p, lv.ctx, pick.shape, byShaper = true, bytes = bytes, sp = sp, base = lv.base, handshook = true, node = lv.node)
+            ?.let { say += it }
         live = lv.copy(shape = pick.shape)
-        say += "🧬 Шейпер пересобирает пакеты на лету: ${pick.shape.text(sp)}" +
+        say += "🧬 Шейпер пересобирает пакеты ${if (froze) "на лету" else "по твоей просьбе"}: ${pick.shape.text(sp)}" +
             (fr?.let { " · прошлая форма прожила на ${"%.2f".format(it.first)}" } ?: "") +
-            " — ${pick.why}. Нода та же, отпечаток тот же"
+            " — ${if (froze) pick.why else pick.why.replace("канал замёрз — пересобираю пакеты", "новая форма")}. " +
+            "Нода та же, отпечаток тот же"
         return Reshape(cfg, pick.shape, say)
     }
 
@@ -584,6 +589,12 @@ object Shaper {
     fun forget(p: Prefs) { p.shapeLog = "[]"; p.shapePending = ""; p.tuneMisses = 0 }
 
     // Что шейпер знает — для терминала.
+    // Что показывать в сводке для класса ноды: у UDP (Hysteria2) крутятся только
+    // прыжки, у TCP — всё, кроме них. Без этого сводка про Hysteria2 говорила
+    // «нарезка, паузы, отпечаток Chrome 120» — того, чего у неё нет.
+    fun viewOf(cls: String) = if (cls == "udp") Space(cls, false, false, false, false, hop = true, fp = false)
+        else Space(cls, frag = true, reroll = true, mux = cls == "tls", xmux = cls == "xhttp", hop = false, fp = true)
+
     fun summary(p: Prefs): List<String> {
         val recs = load(p)
         if (recs.isEmpty()) return emptyList()
@@ -593,7 +604,7 @@ object Shaper {
             out += "$car · $cls · ${h * 6}–${h * 6 + 6} ч (${v.size}):"
             v.groupBy { it.key }.map { (k, r) -> Triple(k, r.sumOf { it.r } / r.size, r.size) }
                 .sortedByDescending { it.second }.take(3).forEach { (k, m, n) ->
-                    out += "   ${"%.2f".format(m)} ×$n  " + (shapeOf(k)?.text() ?: k)
+                    out += "   ${"%.2f".format(m)} ×$n  " + (shapeOf(k)?.text(viewOf(cls)) ?: k)
                 }
         }
         return out

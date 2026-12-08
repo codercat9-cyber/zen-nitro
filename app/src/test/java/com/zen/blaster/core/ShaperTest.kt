@@ -146,6 +146,15 @@ class ShaperTest {
             .getJSONObject("sockopt").getString("dialerProxy"))
     }
 
+    @Test fun summaryShowsWhatTheClassTurns() {
+        val s = base.copy(hLo = 25, hHi = 50, xmux = 2)
+        val udp = s.text(Shaper.viewOf("udp"))
+        assertEquals("UDP-поток каждые 25–50 с", udp)
+        val xh = s.text(Shaper.viewOf("xhttp"))
+        assertTrue(xh, xh.contains("нарезка") && xh.contains("отпечаток") && !xh.contains("UDP"))
+        assertFalse(s.text(Shaper.viewOf("reality")).contains("UDP"))
+    }
+
     @Test fun stableBucketMatchesDesktop() {
         // Тот же FNV-1a, что в ZenNitro.Core (Shaper.Bucket): «Tele2» → 5, «wifi» → 0.
         assertEquals(5, Shaper.bucket("Tele2", 8))
