@@ -195,7 +195,10 @@ object Blackbox {
         // подъёма, вне сеанса, — без этого в журнале не остаётся следа, что
         // оператор подменяет ответы.
         msg.startsWith("🟢") || msg.startsWith("🟡") || msg.startsWith("🔴") ||
-        msg.startsWith("🛡") || msg.startsWith("🧹") || msg.startsWith("   DNS оператора")
+        msg.startsWith("🛡") || msg.startsWith("🧹") || msg.startsWith("   DNS оператора") ||
+        // Шейпер: новая форма, пересборка на лету, спасение канала, стоп-кран — редко
+        // и ровно то, по чему потом судят, помог ли он (3.9.8).
+        msg.startsWith("🧬")
 
     // Поток логов самих ядер (sing-box, Xray, ByeDPI).
     //

@@ -5876,9 +5876,10 @@ class MainActivity : ComponentActivity() {
         CliCmd("shaper", "шейпер", "что выучил шейпер",
             "Показывает режим шейпера, опыт и спасения канала на лету, лучшие формы пакетов (нарезка, паузы, " +
                 "переброс, mux/xmux, прыжки UDP, отпечаток) для вашего оператора, вида ноды и времени суток — " +
-                "со средней наградой и числом сеансов. shaper forget — забыть опыт.",
+                "со средней наградой и числом сеансов. shaper now — пересобрать форму сейчас (Xray на том же " +
+                "порту, нода и отпечаток те же); shaper forget — забыть опыт.",
             "Понять, почему шейпер выбрал то, что выбрал. Ноды он не трогает. Режим: set tune auto|advise|off.",
-            "shaper   ·   tune   ·   set tune advise"),
+            "shaper   ·   shaper now   ·   set tune advise"),
         CliCmd("audit", "аудит", "самопроверка на утечки",
             "Стучится в локальные порты клиента без пароля, как чужое приложение (банк, MAX, телеметрия); " +
                 "проверяет, что в конфиге нет запасного выхода напрямую, IPv6 режется, окно переподъёма закрыто, " +
@@ -6085,6 +6086,12 @@ class MainActivity : ComponentActivity() {
             }
             "shaper", "шейпер", "tune", "подборщик" -> {
                 if (arg.lowercase() == "forget") { com.zen.blaster.core.Shaper.forget(prefs); out("🧬 опыт шейпера забыт"); return }
+                if (arg.lowercase() == "now") {
+                    if (connState.intValue != 2) { out("✗ туннель не поднят — пересобирать нечего (connect)"); return }
+                    out("🧬 пересобираю форму пакетов на этой ноде…$toLog")
+                    startService(Intent(this, ZenVpnService::class.java).apply { action = ZenVpnService.ACTION_RESHAPE })
+                    return
+                }
                 out("🧬 шейпер: " + mapOf("off" to "выключен", "advise" to "советует", "auto" to "подбирает сам")[prefs.autoTune] +
                     " · промахов подряд ${prefs.tuneMisses}/6")
                 com.zen.blaster.core.Shaper.live?.let { l ->
