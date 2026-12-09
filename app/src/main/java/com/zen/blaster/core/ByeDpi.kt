@@ -2,11 +2,14 @@ package com.zen.blaster.core
 
 
 // ============================================================================
-//  ByeDPI — локальный SOCKS5 с десинхронизацией (аналог Zapret2, но без рута).
+//  DPI-щит — локальный SOCKS5 с нарезкой первого пакета TLS (обход без рута).
 //
-//  У нас он работает ТОЛЬКО как SOCKS-провайдер на 127.0.0.1:1080.
-//  Единственный TUN держит sing-box — поэтому конфликта с VPN нет
-//  (в оригинальном ByeByeDPI конфликт как раз из-за собственного TUN).
+//  С 4.0 движок наш: libzenspark.so на SPARK (см. Spark.kt и spark/). Имя
+//  объекта осталось от ByeDPI — он теперь запасной движок (Prefs.dpiLegacy
+//  или если наша библиотека не загрузилась).
+//
+//  Щит работает ТОЛЬКО как SOCKS-провайдер на 127.0.0.1. Единственный TUN
+//  держит sing-box — поэтому конфликта с VPN нет.
 // ============================================================================
 object ByeDpi {
 
@@ -31,19 +34,48 @@ object ByeDpi {
     @Deprecated("Порт больше не постоянный — берите ByeDpi.port")
     const val PORT = 1080
 
+    // name — что видит человек; args — те же приёмы для запасного ByeDPI.
     data class Strategy(val name: String, val args: List<String>)
 
-    // Стратегии от мягкой к самой агрессивной.
-    // -Kt = применять к TLS, -An/-As/-Am = авто-режимы, -s/-d/-o = split/disorder/oob,
-    // -f = fake с TTL, -Ft = фейковый TLS ClientHello, -e = split по SNI.
+    // Номер стратегии уходит в наш щит как есть (spark/src/zen_shield.adb,
+    // Chain_Kind): каждая — цепочка приёмов, щит идёт по ней сам, если сервер
+    // на приветствие промолчал, сбросил или ответил не рукопожатием, и
+    // запоминает удачный приём для адреса. Порядок цепочек выведен замерами
+    // через ТСПУ домашнего провайдера (декабрь 2026): простая нарезка и
+    // одиночный disorder там глохнут, а «мульти», нарезка TLS-записи и OOB по
+    // имени открывают всё, что закрыто по SNI.
+    //
+    // Отдельная беда — «заморозка»: ТСПУ пропускает к зарубежному хостингу
+    // (Cloudflare, Fastly) первые 10–20 КБ и глушит поток насовсем, если не
+    // узнал в нём имени настоящего сайта, — а нарезка именно имя и прячет.
+    // Помогает подстава: целое приветствие с именем известного незапрещённого
+    // сайта (*.vk.com той же длины; замер 09.12: годится и *.google.com, и
+    // *.iana.org, а выдуманное случайное имя — нет),
+    // которое проходит все DPI, но до сервера не долетает (TTL на прыжок
+    // короче сервера — щит меряет расстояние сам). Поэтому подстава есть в
+    // каждой цепочке, а заметив заморозку, щит сразу переводит на неё и
+    // адрес, и всю сеть хостинга.
+    //
+    // Аргументы ByeDPI — для запасного движка; -A t,r,s значит «следующая
+    // группа, если сброс, редирект или ошибка TLS». (До 4.0 здесь были -Ft и
+    // -Am, которых ByeDPI не знает, — три стратегии из шести не вставали.)
     val STRATEGIES = listOf(
-        Strategy("Бронебойная (авто)",        listOf("-Kt", "-An", "-s1+s", "-d1")),
-        Strategy("Классическая (split SNI)",  listOf("-Kt", "-As", "-o1")),
-        Strategy("Агрессивная (fake+split)",  listOf("-Kt", "-Ft", "-s2", "-d1", "-o1")),
-        Strategy("Мульти-сплит",              listOf("-Kt", "-s1", "-s2", "-d1", "-o1")),
-        Strategy("Мягкая (split method)",     listOf("-Kt", "-Am", "-s1")),
-        Strategy("Максимальная (fake TTL)",   listOf("-Kt", "-Ft", "-f-1", "-s1+s", "-d1", "-o1"))
+        Strategy("Бронебойная (авто, 4 приёма)",
+            listOf("-Kt", "-d1", "-s2", "-s1+s", "-At,r,s", "-r1+s", "-s1", "-At,r,s", "-o1+s")),
+        Strategy("Классическая (OOB по имени)",
+            listOf("-Kt", "-o1+s", "-At,r,s", "-r1+s", "-s1", "-At,r,s", "-d1", "-s1+s")),
+        Strategy("Агрессивная (подстава + запись)",
+            listOf("-Kt", "-r1+s", "-f-1", "-t8", "-At,r,s", "-d1", "-s1+s")),
+        Strategy("Мульти-сплит",
+            listOf("-Kt", "-d1", "-s2", "-s1+s", "-At,r,s", "-r1+s", "-s1")),
+        Strategy("Мягкая (сначала без нарезки)",
+            listOf("-Kt", "-At,r,s", "-r1+s", "-s1", "-At,r,s", "-d1", "-s1+s")),
+        Strategy("Максимальная (подставной пакет)",
+            listOf("-Kt", "-s1", "-f-1", "-t8", "-At,r,s", "-r1+s", "-s1"))
     )
+
+    // Каким движком щит работает сейчас — для журнала и подписи в режимах.
+    @Volatile var engine: String = com.zen.blaster.vpn.DpiService.ENGINE_SPARK; private set
 
     @Volatile var running: Boolean = false; private set
 
@@ -61,25 +93,45 @@ object ByeDpi {
 
     // Запустить щит. Сам он живёт в отдельном процессе (vpn/DpiService) —
     // почему, подробно там. Здесь только привязка и ожидание порта.
-    fun start(ctx: android.content.Context, strategyIndex: Int, onLog: (String) -> Unit) {
+    fun start(ctx: android.content.Context, strategyIndex: Int, onLog: (String) -> Unit) =
+        start(ctx, strategyIndex, onLog, Prefs(ctx).dpiLegacy || !Spark.available)
+
+    private fun start(ctx: android.content.Context, strategyIndex: Int, onLog: (String) -> Unit,
+                      legacy: Boolean) {
         if (running) return
         claim()
-        val s = STRATEGIES.getOrElse(strategyIndex) { STRATEGIES[0] }
+        val idx = if (strategyIndex in STRATEGIES.indices) strategyIndex else 0
+        val s = STRATEGIES[idx]
         val a = ctx.applicationContext
         app = a
         log = onLog
         restarts.clear()
-        onLog("🛡️ DPI-щит (ByeDPI): ${s.name}")
+        engine = if (legacy) com.zen.blaster.vpn.DpiService.ENGINE_BYEDPI
+                 else com.zen.blaster.vpn.DpiService.ENGINE_SPARK
+        onLog(if (legacy) "🛡️ DPI-щит (запасной движок ByeDPI): ${s.name}"
+              else "🛡️ DPI-щит Zen (SPARK): ${s.name}")
         // ВАЖНО: ByeDPI ждёт СКЛЕЕННЫЕ короткие опции ("-i127.0.0.1", "-p1080"),
         // раздельные ("-i", "127.0.0.1") парсер отвергает → возврат -1.
         val args = (listOf("ciadpi", "-i127.0.0.1", "-p$port") + s.args).toTypedArray()
         intent = android.content.Intent(a, com.zen.blaster.vpn.DpiService::class.java)
+            .putExtra(com.zen.blaster.vpn.DpiService.EXTRA_ENGINE, engine)
+            .putExtra(com.zen.blaster.vpn.DpiService.EXTRA_PORT, port)
+            .putExtra(com.zen.blaster.vpn.DpiService.EXTRA_STRATEGY, idx)
             .putExtra(com.zen.blaster.vpn.DpiService.EXTRA_ARGS, args)
         running = true
         bind()
         // Ждём, пока щит начнёт принимать соединения: ядро пойдёт в его порт
         // сразу после нас. Раньше здесь была пауза вслепую на 400 мс.
-        if (!waitPort()) onLog("⚠️ DPI-щит не открыл порт $port за 3 с")
+        if (waitPort()) return
+        if (!legacy) {
+            // Наш щит не встал (такого не видели, но прошивки бывают разные) —
+            // не оставляем человека без щита: тот же порт, запасной движок.
+            onLog("⚠️ Щит SPARK не открыл порт за 3 с — включаю запасной движок ByeDPI")
+            Blackbox.note("⚠️ щит SPARK не встал — откат на ByeDPI")
+            stop()
+            Thread.sleep(600)   // процесс :dpi гасится в onUnbind
+            start(ctx, idx, onLog, legacy = true)
+        } else onLog("⚠️ DPI-щит не открыл порт $port за 3 с")
     }
 
     private fun waitPort(): Boolean {
@@ -128,6 +180,14 @@ object ByeDpi {
             return
         }
         restarts.addLast(now)
+        // Наш щит упал второй раз подряд — дальше запасной движок. Падать
+        // ему не из чего (доказательство), но процесс может убить и система,
+        // и прошивка; гонять по кругу то, что не держится, не будем.
+        if (engine == com.zen.blaster.vpn.DpiService.ENGINE_SPARK && restarts.size >= 2) {
+            engine = com.zen.blaster.vpn.DpiService.ENGINE_BYEDPI
+            intent = intent?.putExtra(com.zen.blaster.vpn.DpiService.EXTRA_ENGINE, engine)
+            log("⚠️ Щит SPARK падает — перехожу на запасной движок ByeDPI")
+        }
         log("⚠️ DPI-щит упал — туннель жив, поднимаю щит заново")
         Blackbox.note("⚠️ процесс DPI-щита упал; туннель не пострадал, щит перезапускается")
         // Щит встаёт на тот же порт: на него уже смотрит конфиг ядра.

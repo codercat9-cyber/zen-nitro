@@ -11,6 +11,10 @@
 # ByeDPI: имя класса зашито в libbyedpi.so.
 -keep class io.github.romanvht.byedpi.core.** { *; }
 
+# Щит и броня на SPARK: имена зашиты в libzenspark.so
+# (Java_com_zen_blaster_core_Spark_shield и т.д.).
+-keep class com.zen.blaster.core.Spark { *; }
+
 # sing-box (libbox, собран через gomobile) сам дёргает наши классы обратно:
 # PlatformInterface и все итераторы вызываются со стороны Go.
 -keep class io.nekohasekai.libbox.** { *; }
