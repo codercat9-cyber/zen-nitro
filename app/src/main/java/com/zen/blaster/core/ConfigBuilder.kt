@@ -19,6 +19,10 @@ import org.json.JSONObject
 // ============================================================================
 object ConfigBuilder {
 
+    // Участники гонки ядер в селекторе «proxy» (см. build, race).
+    const val RACE_XRAY = "proxy-x"
+    const val RACE_BOX = "proxy-sb"
+
     // Яндекс DoH по адресу: сертификат выписан на 77.88.8.8 напрямую
     // (проверено 1 октября 2026), имя резолвера разрешать не нужно.
     private const val RU_DNS = "https://77.88.8.8/dns-query"
@@ -26,6 +30,32 @@ object ConfigBuilder {
     private val RU = listOf(".ru", ".рф", ".su", ".by", "yandex.net", "yandex.ru", "vk.com", "vk.ru",
         "mail.ru", "ok.ru", "gosuslugi.ru", "sberbank.ru", "tinkoff.ru", "avito.ru",
         "wildberries.ru", "ozon.ru", "2gis.com", "rutube.ru")
+
+    // GOOGLE ЧЕРЕЗ IPv6 ВЫХОДА (3.9.9).
+    //
+    // 08.12.2026, «нода для нейросетей» Триллера: Gemini молчит. Замер с
+    // телефона через туннель: Google видит ровно адрес выхода (его же STUN —
+    // 45.144.49.115), но в СВОЕЙ базе считает его российским: ipv4.google.com
+    // → lang="en-RU", Gemini — «vXmutd":"RU"». Cloudflare и ChatGPT при этом
+    // видят Европу. Через выход сидит много людей из России с включённой
+    // геолокацией — Google и переписал адрес. А IPv6 того же выхода
+    // (2a05:fc1:40:61::5) он видит Польшей: ipv6.google.com → "en-PL".
+    // Броня IPv6 режет — и Google видел только «российский» IPv4.
+    //
+    // Режим ядра GOOGLE6_MODE (clash_mode): имена Google ядро само разрешает
+    // в IPv6 и отдаёт ноде адрес, а не имя — сервер выходит к Google по
+    // IPv6. Приложениям DNS на эти имена отвечает только AAAA. Включает его
+    // служба на лету (ClashApi.setMode), когда замер показал «IPv4 — RU,
+    // IPv6 — нет» (LocalProbe.wantGoogle6) — ни переподключения, ни
+    // правки конфига. Остальной трафик режим не трогает.
+    const val GOOGLE6_MODE = "google6"
+    const val RULE_MODE = "Rule"
+    val GOOGLE = listOf("google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+        "ggpht.com", "gvt1.com", "gvt2.com", "gvt3.com", "google", "googlevideo.com",
+        "youtube.com", "ytimg.com", "youtu.be", "youtube-nocookie.com", "withgoogle.com")
+    // Замерные адреса Google — только IPv4 и только IPv6. Их режим не трогает
+    // никогда: по ним служба и меряет, как Google видит каждый из адресов.
+    val GOOGLE_PROBE = listOf("ipv4.google.com", "ipv6.google.com")
 
     // Имя пакета берём у сборки, а НЕ строкой.
     //
@@ -135,20 +165,48 @@ object ConfigBuilder {
         // Пускать ли трафик ноды ЧЕРЕЗ ByeDPI. Раньше это включалось само
         // вместе с щитом и делало VPN зависимым от него. Теперь — осознанный
         // выбор человека, по умолчанию выключено.
-        chainViaDpi: Boolean = false
+        chainViaDpi: Boolean = false,
+        // ГОНКА ЯДЕР: ноду ведут оба ядра (viaXray обязан быть true), трафик —
+        // через селектор «proxy», служба переключает его на того, кто ответил.
+        race: Boolean = false,
+        xrayFirst: Boolean = true   // кого ждать первым (селектор до замера)
     ): JSONObject {
-        // Под бронёй IPv6 принудительно выключен: утечка через него выдаёт туннель.
-        //
         // Включённый IPv6 — это «можно и IPv6», а не «только IPv6». Здесь
         // стояло ipv6_only: DNS отдавал одни AAAA-записи, и каждый сайт без
         // IPv6-адреса (а таких большинство) просто не открывался.
-        val ds = if (ipv6 && !armor) "prefer_ipv4" else "ipv4_only"
+        //
+        // Раньше под бронёй IPv6 выключался ПРИНУДИТЕЛЬНО — и переключатель
+        // молча ничего не делал (08.12.2026: «куда делись переключатели IPv4/
+        // IPv6»). По умолчанию он и так выключен; включил человек — значит,
+        // IPv6 ему нужен, и броня это уважает.
+        val ds = if (ipv6) "prefer_ipv4" else "ipv4_only"
         val fp = if (armor) pickFingerprint() else ""
         if (armor) lastFingerprint = fp
         val useVpn = vpnEnabled && n != null
 
         val outbounds = JSONArray()
-        if (useVpn && viaXray) {
+        if (useVpn && viaXray && race) {
+            // ГОНКА ЯДЕР (3.9.9). Оба выхода сразу: свой sing-box (proxy-sb) и
+            // SOCKS до Xray (proxy-x). «proxy» — селектор: всё, что шло на
+            // «proxy» (маршруты, DNS, замеры), идёт через выбранный. Служба
+            // меряет канал через каждого и ставит победителя
+            // (ZenVpnService.raceCores). Порт и пароль SOCKS подставит
+            // ClashApi.retarget — они выпадают при старте Xray.
+            val order = if (xrayFirst) listOf(RACE_XRAY, RACE_BOX) else listOf(RACE_BOX, RACE_XRAY)
+            outbounds.put(JSONObject()
+                .put("type", "selector").put("tag", "proxy")
+                .put("outbounds", JSONArray(order)).put("default", order[0])
+                // Смена на победителя рвёт то, что успело открыться через
+                // проигравшего: оно висит, а приложение переоткроет его уже
+                // через живое ядро.
+                .put("interrupt_exist_connections", true))
+            outbounds.put(JSONObject()
+                .put("type", "socks").put("tag", RACE_XRAY)
+                .put("server", "127.0.0.1").put("server_port", 10809))
+            outbounds.put(buildOutbound(n!!, ds, chainViaDpi = chainViaDpi, armor = armor, fp = fp,
+                frontDomain = frontDomain, hyDown = hyDown, hyUp = hyUp,
+                slowLink = slowLink).put("tag", RACE_BOX))
+        } else if (useVpn && viaXray) {
             // Ноду поднимает Xray, sing-box просто отдаёт ему трафик через SOCKS.
             outbounds.put(JSONObject()
                 .put("type", "socks").put("tag", "proxy")
@@ -180,6 +238,26 @@ object ConfigBuilder {
         // Фрагментацию TLS обеспечивает ByeDPI (DPI-щит), поэтому
         // здесь её не дублируем.
             .put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
+        // Свои списки: блок → через туннель → напрямую (как «Блок → Прокси →
+        // Напрямую» у INCY). Блок — первым, раньше даже Google через IPv6:
+        // что человек запретил, не открывается ни в каком режиме.
+        userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
+        // GOOGLE ЧЕРЕЗ IPv6 ВЫХОДА — только в режиме ядра GOOGLE6_MODE (см.
+        // GOOGLE). Стоит ДО отказа IPv6: приложение, получившее от нашего DNS
+        // одни AAAA, идёт по IPv6, и его нельзя отбить. Имя (Fake-IP, прокси)
+        // ядро разрешает само в IPv6 (resolve, prefer_ipv6: имени без AAAA
+        // хватит и IPv4) и отдаёт ноде адрес. QUIC, который на TCP-ноде
+        // отбивается ниже, сюда не берём: Google тут же идёт по TCP — уже
+        // через IPv6.
+        if (useVpn) {
+            rules.put(JSONObject().put("domain", JSONArray(GOOGLE_PROBE)).put("outbound", finalTag))
+            fun google6() = JSONObject().put("clash_mode", GOOGLE6_MODE)
+                .put("domain_suffix", JSONArray(GOOGLE))
+                .also { if (blockQuic && n != null && !n.quic()) it.put("network", "tcp") }
+            rules.put(google6().put("action", "resolve").put("server", "remote-dns")
+                .put("strategy", "prefer_ipv6"))
+            rules.put(google6().put("outbound", finalTag))
+        }
         // IPv6 ВЫКЛЮЧЕН — ЗНАЧИТ ОТКАЗ СРАЗУ, А НЕ ЧЕРЕЗ НОДУ.
         //
         // Маршрут ::/0 туннель забирает себе намеренно, иначе IPv6 ушёл бы
@@ -191,9 +269,7 @@ object ConfigBuilder {
         // Отказ сразу (RST / ICMP unreachable) — и они без паузы идут по IPv4.
         if (ds == "ipv4_only")
             rules.put(JSONObject().put("ip_version", 6).put("action", "reject"))
-        // Свои списки: блок → через туннель → напрямую (как «Блок → Прокси →
-        // Напрямую» у INCY). Через туннель — раньше обхода РУ: человек сказал явно.
-        userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
+        // Через туннель — раньше обхода РУ: человек сказал явно.
         if (useVpn) userRule(userProxy)?.let { rules.put(it.put("outbound", finalTag)) }
         userRule(userDirect)?.let { rules.put(it.put("outbound", "direct")) }
         // РАНЬШЕ РУ-домены уходили мимо туннеля ВСЕГДА, даже с выключенной
@@ -340,6 +416,17 @@ object ConfigBuilder {
         // 198.18.x, и ядро без карты рвало их («missing fakeip record»).
         val tunDns = useVpn && !proxyMode
         if (tunDns) {
+            // Google через IPv6 выхода (режим GOOGLE6_MODE): на имена Google
+            // приложению — подставной IPv4 (Fake-IP, при любом выборе человека).
+            // Ядро по нему узнаёт ИМЯ, и правило resolve в маршруте берёт IPv6
+            // выхода, а у кого его нет — IPv4. 09.12.2026 вариант «только
+            // AAAA» оставил бы без адреса имена без IPv6: gemini.google,
+            // ipv4.google.com (эмулятор: «no such host»). А приложение,
+            // получившее настоящий IPv4, ушло бы мимо режима — resolve
+            // работает только с именем.
+            dnsRules.put(JSONObject().put("clash_mode", GOOGLE6_MODE)
+                .put("domain_suffix", JSONArray(GOOGLE)).put("query_type", JSONArray().put("A"))
+                .put("server", "fakeip").put("rewrite_ttl", 1))
             dnsRules.put(JSONObject().put("domain_suffix",
                 JSONArray(listOf(".local", ".lan", ".home.arpa", ".internal", ".localdomain")))
                 .put("server", SingBoxCompat.SYS))

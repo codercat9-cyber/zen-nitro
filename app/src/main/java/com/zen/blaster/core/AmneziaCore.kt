@@ -34,6 +34,8 @@ object AmneziaCore {
     @Volatile var legacy = false
 
     @Volatile private var loaded = false
+    // Ядро (любое — модуль или встроенное) уже сидит в этом процессе.
+    val isLoaded: Boolean get() = loaded
     @Volatile private var handle: Int = -1
 
     val running: Boolean get() = handle >= 0
@@ -131,8 +133,34 @@ object AmneziaCore {
     // Что поправили в конфиге при сборке UAPI (пусто — ничего); пишет служба в журнал.
     @Volatile var lastFix = ""
 
-    fun buildUapi(p: AwgProfile, resolvedHost: String? = null, legacyCore: Boolean = legacy): String = buildString {
+    // Что добавила маскировка от ИИ (пусто — ничего); пишет служба в журнал.
+    @Volatile var lastMask = ""
+
+    // МАСКИРОВКА ОТ ИИ ДЛЯ AWG 3 (3.9.9) — только то, что ядро v3.1 делает
+    // ОДНО, без сервера (README amneziawg-go: «client-side»):
+    //   • keepalive диапазоном вместо ровных 25 с — ровный пульс сам по себе
+    //     почерк туннеля;
+    //   • пересогласование ключей в случайный момент 100–150 с вместо ровных
+    //     120 с (сервер ключ бросает на 180-й, запас есть);
+    //   • ответный keepalive 8–14 с вместо 10;
+    //   • добивка внутри шифра (content padding) 0–48 Б к пакетам данных —
+    //     ломает размеры, по которым классификатор узнаёт приложения. Добивка
+    //     внутри шифрованной части: любой сервер WireGuard/AWG её отрезает по
+    //     длине IP-пакета, договариваться не нужно.
+    // Что задал сам провайдер, не трогаем. Старому ядру (AWG 1.x) — ничего.
+    fun antiMlExtras(p: AwgProfile): Map<String, String> {
+        val m = LinkedHashMap<String, String>()
+        if ("rekeyaftertime" !in p.junk) m["rekey_after_time"] = "100-150"
+        if ("keepalivetimeout" !in p.junk) m["keepalive_timeout"] = "8-14"
+        if ("contentpaddingaddition" !in p.junk) m["content_padding_addition"] = "0-48"
+        return m
+    }
+
+    fun buildUapi(p: AwgProfile, resolvedHost: String? = null, legacyCore: Boolean = legacy,
+                  antiMl: Boolean = false): String = buildString {
         lastFix = ""
+        lastMask = ""
+        val mask = if (antiMl && !legacyCore) antiMlExtras(p) else emptyMap()
         append("private_key=").append(hex(p.privateKey)).append('\n')
         append("listen_port=").append(p.listenPort).append('\n')
         // jmin > jmax: старые ядра молча переполняли размер мусорного пакета, AWG
@@ -147,6 +175,7 @@ object AmneziaCore {
             val line = uapiLine(k, v, legacyCore) ?: continue
             append(line).append('\n')
         }
+        for ((k, v) in mask) append(k).append('=').append(v).append('\n')
         append("replace_peers=true\n")
         if (p.peerPublicKey.isNotEmpty())
             append("public_key=").append(hex(p.peerPublicKey)).append('\n')
@@ -155,8 +184,13 @@ object AmneziaCore {
         val host = resolvedHost ?: p.host
         append("endpoint=").append(if (host.contains(':')) "[$host]:${p.port}" else "$host:${p.port}").append('\n')
         val ka = if (!legacyCore && p.keepaliveRange.isNotEmpty()) p.keepaliveRange
+                 // Ровный пульс под маскировкой — диапазоном вокруг заданного.
+                 else if (mask.isNotEmpty() && p.keepalive >= 10) "${p.keepalive - 5}-${p.keepalive + 5}"
                  else if (p.keepalive > 0) p.keepalive.toString() else ""
         if (ka.isNotEmpty()) append("persistent_keepalive_interval=").append(ka).append('\n')
+        if (mask.isNotEmpty())
+            lastMask = mask.entries.joinToString(", ") { "${it.key}=${it.value}" } +
+                (if (p.keepaliveRange.isEmpty() && p.keepalive >= 10) ", keepalive $ka" else "")
         append("replace_allowed_ips=true\n")
         for (ip in p.allowedIps) append("allowed_ip=").append(ip).append('\n')
     }

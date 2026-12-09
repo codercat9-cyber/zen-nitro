@@ -94,6 +94,11 @@ class Prefs(context: Context) {
     var blockQuic: Boolean
         get() = sp.getBoolean("blockQuic", true)
         set(v) = sp.edit().putBoolean("blockQuic", v).apply()
+    // Google, YouTube и Gemini — через IPv6 выхода, когда по IPv4 Google
+    // считает выход российским, а по IPv6 — нет (см. ConfigBuilder.GOOGLE).
+    var googleV6Auto: Boolean
+        get() = sp.getBoolean("googleV6Auto", true)
+        set(v) = sp.edit().putBoolean("googleV6Auto", v).apply()
     var tunStack: String                       // auto | system | gvisor | mixed
         get() = sp.getString("tunStack", "auto") ?: "auto"
         set(v) = sp.edit().putString("tunStack", v).apply()
@@ -380,9 +385,42 @@ class Prefs(context: Context) {
         set(v) = writeFlag("awg1.running", v)
 
     // Какое ядро выбрано: 0 — sing-box/Xray (VLESS, Hy2, TUIC…), 1 — Amnezia.
+    // Копия — файлом (engine.awg): служба Amnezia в своём процессе должна
+    // знать выбор человека, когда её поднимает система (always-on, перезапуск).
     var engine: Int
         get() = sp.getInt("engine", 0)
-        set(v) = sp.edit().putInt("engine", v).apply()
+        set(v) { sp.edit().putInt("engine", v).apply(); writeFlag("engine.awg", v == 1) }
+    fun syncEngineFlag() = writeFlag("engine.awg", engine == 1)
+    // Выбрана ли Amnezia — читать из ЛЮБОГО процесса. Файла ещё нет (первый
+    // запуск после обновления) — не мешаем: null.
+    val engineAwgFile: Boolean? get() = if (flag("engine.awg").exists()) readFlag("engine.awg") else null
+
+    // Настройки Zen для туннеля Amnezia (AwgOpts) последнего подключения —
+    // файлом, по той же причине: их читает процесс :awg при подъёме системой.
+    var awgOpts: String
+        get() = try { flag("awg.opts").readText() } catch (_: Throwable) { "" }
+        set(v) { try { flag("awg.opts").writeText(v) } catch (_: Throwable) {} }
+
+    // ГДЕ ФИЛЬТР ДУШИТ ДОЛГИЕ ПОТОКИ AMNEZIA: «оператор|сервер» → моменты,
+    // когда смена исходного порта вернула замёрзший канал (за трое суток).
+    // Набралось два — служба меняет поток заранее, не дожидаясь тишины.
+    fun awgFlowKills(key: String, now: Long = System.currentTimeMillis()): Int = try {
+        val a = org.json.JSONObject(flag("awg.flowkills").readText()).optJSONArray(key)
+        (0 until (a?.length() ?: 0)).count { now - (a?.optLong(it) ?: 0L) < 3 * 86_400_000L }
+    } catch (_: Throwable) { 0 }
+    fun rememberAwgFlowKill(key: String, now: Long = System.currentTimeMillis()) {
+        try {
+            val f = flag("awg.flowkills")
+            val o = try { org.json.JSONObject(f.readText()) } catch (_: Throwable) { org.json.JSONObject() }
+            val old = o.optJSONArray(key)
+            val keep = (0 until (old?.length() ?: 0)).map { old!!.optLong(it) }
+                .filter { now - it < 3 * 86_400_000L }.takeLast(19) + now
+            o.put(key, org.json.JSONArray(keep))
+            // Не копить сети, где давно не бывали.
+            if (o.length() > 60) o.keys().asSequence().toList().take(o.length() - 60).forEach { o.remove(it) }
+            f.writeText(o.toString())
+        } catch (_: Throwable) {}
+    }
 
     var selectedAwg: Int
         get() = sp.getInt("selAwg", 0)
@@ -471,6 +509,27 @@ class Prefs(context: Context) {
                 .put("at", System.currentTimeMillis()))
             if (root.length() > 200) root.keys().asSequence().firstOrNull()?.let { root.remove(it) }
             sp.edit().putString("aiAccess", root.toString()).apply()
+        } catch (_: Throwable) {}
+    }
+
+    // Как Google видит выход ноды по IPv4 и IPv6 (LocalProbe.googleExit):
+    // имя → {v4, v6, at}. Пустая строка — не ответил / нет IPv6.
+    data class GoogleSeen(val v4: String, val v6: String, val at: Long)
+
+    fun googleExit(name: String): GoogleSeen? = try {
+        val o = JSONObject(sp.getString("googleExit", "{}") ?: "{}").optJSONObject(name)
+        o?.let { GoogleSeen(it.optString("v4"), it.optString("v6"), it.optLong("at")) }
+    } catch (_: Throwable) { null }
+
+    fun rememberGoogleExit(name: String, v4: String?, v6: String?) {
+        if (name.isBlank()) return
+        try {
+            val root = JSONObject(sp.getString("googleExit", "{}") ?: "{}")
+            root.remove(name)
+            root.put(name, JSONObject().put("v4", v4.orEmpty()).put("v6", v6.orEmpty())
+                .put("at", System.currentTimeMillis()))
+            while (root.length() > 200) root.keys().asSequence().firstOrNull()?.let { root.remove(it) } ?: break
+            sp.edit().putString("googleExit", root.toString()).apply()
         } catch (_: Throwable) {}
     }
 
@@ -691,6 +750,34 @@ class Prefs(context: Context) {
         val cur = xrayNodes()
         if (key !in cur) return
         sp.edit().putString("xrayNodes", (cur - key).joinToString("\n")).apply()
+    }
+
+    // ГОНКА ЯДЕР (3.9.9): кто первым поднял ноду НА ЭТОЙ СЕТИ — «xray» или «box».
+    //
+    // Урок по сети, а не на всю жизнь: 08.12.2026 «ОБХОД № 3» (Hysteria2) шёл
+    // через Xray по старой памяти — когда-то на другой сети так вставали две её
+    // соседки по адресу, — а sing-box в этой сети взлетал сразу. Урок решает
+    // только, кого ждать первым и кому дать фору; поднимают ноду всё равно оба.
+    fun coreWin(carrier: String, key: String): String = try {
+        JSONObject(sp.getString("coreWins", "{}") ?: "{}").optJSONObject(carrier)
+            ?.optString(key).orEmpty().substringBefore('@')
+    } catch (_: Throwable) { "" }
+
+    fun rememberCoreWin(carrier: String, key: String, core: String) {
+        if (carrier.isEmpty() || key.isEmpty() || core !in setOf("xray", "box")) return
+        try {
+            val root = JSONObject(sp.getString("coreWins", "{}") ?: "{}")
+            val o = root.optJSONObject(carrier) ?: JSONObject()
+            o.put(key, "$core@${System.currentTimeMillis()}")
+            // 200 свежих на сеть — старое уходит само.
+            while (o.length() > 200) {
+                val old = o.keys().asSequence()
+                    .minByOrNull { o.optString(it).substringAfter('@').toLongOrNull() ?: 0L } ?: break
+                o.remove(old)
+            }
+            root.put(carrier, o)
+            sp.edit().putString("coreWins", root.toString()).apply()
+        } catch (_: Throwable) {}
     }
 
     fun forgetFrontHostile(key: String) {

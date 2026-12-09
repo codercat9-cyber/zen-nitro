@@ -1,5 +1,8 @@
 package com.zen.blaster.core
 
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
+
 // ============================================================================
 //  Порт управляющего интерфейса ядра (clash_api).
 //
@@ -47,6 +50,50 @@ object ClashApi {
         okhttp3.Request.Builder().url(base + path).also {
             if (secret.isNotEmpty()) it.header("Authorization", "Bearer $secret")
         }
+
+    private val http by lazy {
+        okhttp3.OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY)
+            .connectTimeout(2, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
+
+    // Режим ядра (clash_mode) на лету: правила с этим условием включаются без
+    // переподключения (Google через IPv6 — ConfigBuilder.GOOGLE6_MODE). Режим
+    // ядро помнит в cache_file между подъёмами — поэтому служба ставит его
+    // после КАЖДОГО подъёма, а не только при смене.
+    fun setMode(mode: String): Boolean = try {
+        val body = org.json.JSONObject().put("mode", mode).toString()
+            .toRequestBody("application/json".toMediaTypeOrNull())
+        http.newCall(req("/configs").patch(body).build()).execute().use { it.isSuccessful }
+    } catch (_: Throwable) { false }
+
+    fun mode(): String = try {
+        http.newCall(req("/configs").build()).execute().use { r ->
+            org.json.JSONObject(r.body?.string().orEmpty()).optString("mode")
+        }
+    } catch (_: Throwable) { "" }
+
+    // Закрыть соединения, чьё имя (host или подсмотренное) подходит под
+    // суффиксы: приложение тут же переоткроет их — уже по новым правилам.
+    fun closeMatching(suffixes: List<String>): Int = try {
+        val conns = http.newCall(req("/connections").build()).execute().use { r ->
+            org.json.JSONObject(r.body?.string().orEmpty()).optJSONArray("connections")
+        }
+        var n = 0
+        for (i in 0 until (conns?.length() ?: 0)) {
+            val c = conns!!.optJSONObject(i) ?: continue
+            val host = c.optJSONObject("metadata")?.optString("host").orEmpty().lowercase().trimEnd('.')
+            if (host.isEmpty() || !matchesSuffix(host, suffixes)) continue
+            val id = c.optString("id")
+            if (id.isEmpty()) continue
+            if (http.newCall(req("/connections/$id").delete().build()).execute().use { it.isSuccessful }) n++
+        }
+        n
+    } catch (_: Throwable) { 0 }
+
+    // Как domain_suffix у sing-box: «google.com» — сам домен и всё под ним.
+    fun matchesSuffix(host: String, suffixes: List<String>): Boolean =
+        suffixes.any { s -> val t = s.trimStart('.'); host == t || host.endsWith(".$t") }
 
     // Занять свободный порт под новый экземпляр ядра.
     //
@@ -112,7 +159,8 @@ object ClashApi {
             }
             // Ход к Xray: его SOCKS теперь на случайном порту и с паролем
             // (см. XrayEngine.claim) — подставляем те, что выпали сейчас.
-            if (o.optString("tag") == "proxy" && o.optString("type") == "socks" &&
+            // При гонке ядер ход к Xray — «proxy-x», а «proxy» — селектор.
+            if (o.optString("tag") in setOf("proxy", ConfigBuilder.RACE_XRAY) && o.optString("type") == "socks" &&
                 o.optString("server") == "127.0.0.1") {
                 o.put("server_port", XrayEngine.port)
                 if (XrayEngine.user.isNotEmpty())

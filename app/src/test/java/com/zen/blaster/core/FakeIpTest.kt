@@ -38,7 +38,13 @@ class FakeIpTest {
         ConfigBuilder.fakeIp = false
         val off = cfg()
         val offRules = off.getJSONObject("dns").getJSONArray("rules").toString()
-        assertFalse(offRules.contains("\"fakeip\""))
+        // Подставные при выключенном — только для имён Google и только в режиме
+        // «Google через IPv6» (3.9.9): ядру нужно ИМЯ, чтобы взять IPv6 выхода.
+        val offFake = off.getJSONObject("dns").getJSONArray("rules").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            .filter { it.optString("server") == "fakeip" }
+        assertEquals(1, offFake.size)
+        assertEquals(ConfigBuilder.GOOGLE6_MODE, offFake[0].optString("clash_mode"))
+        assertTrue(offFake[0].has("domain_suffix"))
         assertTrue(offRules.contains(".local"))
         assertTrue(off.getJSONObject("experimental").getJSONObject("cache_file").getBoolean("store_fakeip"))
     }

@@ -58,6 +58,7 @@ class DpiService : Service() {
     // ByeDPI иначе надёжно не остановить, а порт должен освободиться сразу,
     // чтобы следующий запуск встал на него без ожидания.
     override fun onUnbind(intent: Intent): Boolean {
+        com.zen.blaster.core.ExitLog.markSelfKill(this, "щит DPI выключен — гашу ByeDPI вместе с процессом")
         android.os.Process.killProcess(android.os.Process.myPid())
         return false
     }
