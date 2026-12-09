@@ -585,11 +585,11 @@ class MainActivity : ComponentActivity() {
             if (on && chainFailedFor.isNotEmpty()) {
                 val n = nodes.getOrNull(selected.intValue)
                 if (n != null && keyOf(n) == chainFailedFor) {
-                    log("✅ Поднялось БЕЗ связки с ByeDPI — щит мешал именно этой ноде.")
+                    log("✅ Поднялось БЕЗ связки со щитом — щит мешал именно этой ноде.")
                     log("   Щит продолжает работать сам по себе. Если так со всеми")
-                    log("   серверами — выключите «Гнать ноду через ByeDPI» в режимах.")
+                    log("   серверами — смените стратегию щита в настройках.")
                     com.zen.blaster.core.Blackbox.note(
-                        "✅ «${n.name}» поднялась ТОЛЬКО без связки с ByeDPI")
+                        "✅ «${n.name}» поднялась ТОЛЬКО без связки со щитом")
                     // Навсегда, а не до перезапуска: иначе каждое подключение
                     // к ней начиналось бы с тех же двадцати секунд впустую.
                     prefs.rememberChainHostile(traitKey(n))
@@ -1593,7 +1593,7 @@ class MainActivity : ComponentActivity() {
         else header.add("нода: не нужна, поднимаем только DPI-щит")
         header.add("ядро: $engineName · VPN ${if (vpnOn) "вкл" else "выкл"} · " +
             "DPI-щит ${if (dpiOn) "вкл" else "выкл"}" +
-            (if (chainOn) " · нода идёт ЧЕРЕЗ ByeDPI"
+            (if (chainOn) " · нода идёт ЧЕРЕЗ DPI-щит"
              else if (dpiOn && prefs.chainVpnViaDpi) " · связка со щитом СНЯТА (откат)" else ""))
         header.add("режимы: броня ${if (prefs.armor) "вкл" else "выкл"} · " +
             "kill switch ${if (prefs.killSwitch) "вкл" else "выкл"} · " +
@@ -1720,7 +1720,7 @@ class MainActivity : ComponentActivity() {
         Stats.mode.value = when {
             vpnOn && dpiOn -> "VPN + DPI"
             vpnOn -> n?.badge() ?: "VPN"
-            else -> "ByeDPI"
+            else -> "DPI-щит"
         }
         // Транспорты, которые sing-box не умеет (XHTTP, kcp) → поднимаем Xray,
         // а sing-box ходит к нему через локальный SOCKS. Выбор ядра автоматический.
@@ -1921,14 +1921,14 @@ class MainActivity : ComponentActivity() {
             else if (n?.raw?.isNotEmpty() == true && n?.wlLike() != true) "🛡 Броня группы: отпечаток → ${com.zen.blaster.core.XrayEngine.LIGHT_FP} (Chrome 120 без постквантового ключа)" + (if (prefs.fragOn) ", нарезка приветствия по 100–200 Б" else "")
             else if (n?.raw?.isNotEmpty() == true) "🛡 Белосписочная группа — конфиг провайдера как есть, приветствие целиком"
             else "🛡 Броня: отпечаток ${if (shownXray) com.zen.blaster.core.XrayEngine.xrayFp(fp, n?.pbk?.isNotEmpty() == true) else ConfigBuilder.lastFingerprint}" +
-                (if (shownXray && dpiOn && prefs.chainVpnViaDpi) ", через ByeDPI"
+                (if (shownXray && dpiOn && prefs.chainVpnViaDpi) ", через DPI-щит"
                  else if (shownXray && prefs.antiMl && n?.pbk?.isNotEmpty() == true) ", Reality целым приветствием (маскировка от ИИ)"
                  else if (shownXray && n?.wlLike() != true && prefs.fragOn) ", нарезка приветствия по 100–200 Б"
                  else if (shownXray && n?.wlLike() == true) ", приветствие целиком (имя разрешённое)" else "") +
                 (if (shownXray && prefs.muxOn && n?.flow.isNullOrEmpty() && n?.transport?.lowercase() !in setOf("xhttp", "splithttp")) ", mux" else "") +
                 (if (prefs.antiMl) ", keepalive вразнобой" else "") +
                 (if (prefs.ipv6) ", IPv6 вкл" else ", IPv6 off") + (if (prefs.blockQuic && n?.quic() != true) ", QUIC → TCP" else "") +
-                if (dpiOn) ", фрагментация TLS (ByeDPI)" else "")
+                if (dpiOn) ", фрагментация TLS (DPI-щит)" else "")
         // В режиме прокси системный VPN не поднимается — согласие не нужно.
         val prep = if (proxyMode) null else VpnService.prepare(this)
         if (prep != null) { pendingConfig = config; askVpn(prep) }
@@ -2081,9 +2081,9 @@ class MainActivity : ComponentActivity() {
                     // хотя каждая из них прекрасно встаёт напрямую. Сам щит
                     // при этом остаётся включённым и продолжает работать для
                     // обычного трафика: мы убираем не его, а только связку.
-                    log("⚠️ Через ByeDPI нода не встала — пробую напрямую (щит остаётся включённым)")
+                    log("⚠️ Через щит нода не встала — пробую напрямую (щит остаётся включённым)")
                     com.zen.blaster.core.Blackbox.outcome(false,
-                        "не поднялось за ${waitMs / 1000} с в связке с ByeDPI — " +
+                        "не поднялось за ${waitMs / 1000} с в связке со щитом — " +
                         "повторяю без связки")
                     stopTunnel()
                     kotlinx.coroutines.delay(900)
@@ -4349,15 +4349,15 @@ class MainActivity : ComponentActivity() {
             SetGroup("ОБХОД БЛОКИРОВОК")
             SetCard(Icons.Outlined.Layers, "Режим работы", "VPN, DPI-щит, прокси") {
             ToggleRow("VPN (сервер из списка, меняет IP)", prefs.vpnEnabled) { prefs.vpnEnabled = it }
-            ToggleRow("DPI-щит ByeDPI (обход без VPN)", prefs.dpiEnabled) { prefs.dpiEnabled = it }
+            ToggleRow("DPI-щит Zen (обход без VPN)", prefs.dpiEnabled) { prefs.dpiEnabled = it }
             Text(
-                "Оба сразу = «Режим БОГА»: VPN-хендшейк прячется за ByeDPI. " +
-                "Конфликта нет — туннель один (его держит ядро), ByeDPI работает как локальный SOCKS.",
+                "Оба сразу = «Режим БОГА»: VPN-хендшейк прячется за щитом. " +
+                "Конфликта нет — туннель один (его держит ядро), щит работает как локальный SOCKS.",
                 color = ZenGray, fontSize = 11.sp
             )
 
             }
-            SetCard(Icons.Outlined.FilterAlt, "Стратегия обхода DPI", "как ByeDPI режет пакеты") {
+            SetCard(Icons.Outlined.FilterAlt, "Стратегия обхода DPI", "как щит режет приветствие") {
             var stratSel by remember { mutableIntStateOf(prefs.dpiStrategy) }
             com.zen.blaster.core.ByeDpi.STRATEGIES.forEachIndexed { i, s ->
                 Surface(color = if (i == stratSel) ZenCyan.copy(alpha = 0.22f) else ZenCard,
@@ -4368,7 +4368,8 @@ class MainActivity : ComponentActivity() {
                     Text(s.name, color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
                 }
             }
-            Text("Не открывается сайт — смени стратегию.", color = ZenGray, fontSize = 11.sp)
+            Text("Не открывается сайт — смени стратегию. Щит сам перебирает приёмы внутри стратегии и запоминает удачный для каждого адреса.", color = ZenGray, fontSize = 11.sp)
+            ToggleRow("Старый движок ByeDPI — если с нашим щитом что-то не открывается", prefs.dpiLegacy) { prefs.dpiLegacy = it }
 
             }
             SetCard(Icons.Outlined.Shield, "Броня от детекта", "отпечаток, шум, ритм проверок") {
@@ -4378,7 +4379,7 @@ class MainActivity : ComponentActivity() {
                 "• TLS-отпечаток меняется каждую сессию (ломает JA3/JA4-профиль)\n" +
                 "• padding ломает анализ размеров и равномерности пакетов\n" +
                 "• xudp прячет UDP-паттерн, IPv6 выключен (утечка выдаёт туннель)\n" +
-                "• фрагментация ClientHello — включите DPI-щит, её делает ByeDPI",
+                "• фрагментация ClientHello — включите DPI-щит, её делает он",
                 color = ZenGray, fontSize = 11.sp
             )
 
@@ -5140,8 +5141,8 @@ class MainActivity : ComponentActivity() {
             }
             SetCard(Icons.Outlined.Memory, "Ядра", "Xray, Amnezia, sing-box — версии и обновления") { CoresSection() }
 
-            Text("ℹ️ Обход DPI на Android обеспечивают сами протоколы (Reality/Hysteria2+Salamander/Gecko). " +
-                "tpws/nfqws на Android недоступны.", color = ZenGray, fontSize = 11.sp)
+            Text("ℹ️ Обход DPI: в режиме VPN его дают сами протоколы (Reality, Hysteria2+Salamander, Gecko), " +
+                "без VPN — DPI-щит Zen на SPARK (Режим работы → DPI-щит). Рут не нужен.", color = ZenGray, fontSize = 11.sp)
         }
     }
 

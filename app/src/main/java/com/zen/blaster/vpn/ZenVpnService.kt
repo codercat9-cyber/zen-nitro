@@ -555,11 +555,15 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // Сброс сделал бы кеш бесполезным — каждый подъём заново ходил бы
             // за адресом ноды.
 
+            // Броня SPARK (ставится в ZenApp при старте процесса): что встало
+            // и сколько запретов seccomp уже перехвачено вместо падения.
+            say(com.zen.blaster.core.Spark.armorLine())
+
             // DPI-щит поднимаем ПЕРВЫМ: ядро сразу пойдёт через его SOCKS.
             // Ошибку ByeDPI НЕ считаем фатальной — VPN должен подняться и без него.
             if (dpi) {
                 try { ByeDpi.start(this, dpiStrategy) { msg -> say(msg) } }
-                catch (t: Throwable) { say("❌ ByeDPI не стартовал: ${t.message}") }
+                catch (t: Throwable) { say("❌ DPI-щит не стартовал: ${t.message}") }
             }
 
             // Xray-ядро: нужно для транспортов, которых нет в sing-box (XHTTP, kcp).

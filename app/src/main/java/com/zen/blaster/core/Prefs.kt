@@ -251,6 +251,13 @@ class Prefs(context: Context) {
         get() = sp.getInt("dpiStrat", 0)
         set(v) = sp.edit().putInt("dpiStrat", v).apply()
 
+    // Старый движок щита (ByeDPI) вместо нашего на SPARK. По умолчанию
+    // выключено: с 4.0 щит наш. Оставлен переключателем на случай, если
+    // какому-то оператору нужен именно приём ByeDPI.
+    var dpiLegacy: Boolean
+        get() = sp.getBoolean("dpiByeDpi", false)
+        set(v) = sp.edit().putBoolean("dpiByeDpi", v).apply()
+
     // false — системный VPN (TUN, весь трафик телефона);
     // true  — локальный прокси: ядро поднимает SOCKS/HTTP на 127.0.0.1 и
     //         не трогает маршруты. Полезно, когда нужно завернуть только
