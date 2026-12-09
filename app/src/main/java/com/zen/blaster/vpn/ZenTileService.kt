@@ -46,11 +46,7 @@ class ZenTileService : TileService() {
         if (VpnService.prepare(this) != null || !hasConfig(prefs)) { openApp(); return }
 
         if (prefs.engine == 1) {
-            ContextCompat.startForegroundService(this,
-                Intent(this, ZenAwgService::class.java).apply {
-                    action = ZenAwgService.ACTION_START
-                    putExtra(ZenAwgService.EXTRA_PROFILE, prefs.lastAwg)
-                })
+            ZenAwgService.start(this, prefs.lastAwg)
         } else {
             ContextCompat.startForegroundService(this,
                 Intent(this, ZenVpnService::class.java).apply {

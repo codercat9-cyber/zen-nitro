@@ -78,6 +78,11 @@ object XrayEngine {
     @Volatile var user: String = ""; private set
     @Volatile var pass: String = ""; private set
 
+    // ГОНКА ЯДЕР: порт и пароль — ДО старта Xray, чтобы sing-box (ему они
+    // нужны в конфиге) поднимался одновременно с Xray, а не после него.
+    // Следующий start(…, claimed = true) их не перевыбирает.
+    fun preclaim() = claim()
+
     private fun claim() {
         user = "x" + ClashApi.token(8); pass = ClashApi.token(20)
         val r = java.security.SecureRandom()
@@ -214,20 +219,20 @@ object XrayEngine {
     // модуле (каскад в MainActivity). Срабатывает один раз.
     @Volatile var builtinNext = false
 
-    fun start(ctx: Context, configJson: String, onLog: (String) -> Unit): Boolean {
+    fun start(ctx: Context, configJson: String, claimed: Boolean = false, onLog: (String) -> Unit): Boolean {
         if (builtinNext && CoreModules.active(ctx, CoreModules.XRAY) != null) {
             builtinNext = false
             onLog("↩ Откат: эту ноду — на встроенном ядре Xray")
             forceBuiltin = true
-            return try { startOnce(ctx, configJson, onLog) } finally { forceBuiltin = false }
+            return try { startOnce(ctx, configJson, onLog, claimed = claimed) } finally { forceBuiltin = false }
         }
         builtinNext = false
         if (CoreModules.active(ctx, CoreModules.XRAY) != null && bareVless(configJson)) {
             onLog("🧩 VLESS без TLS — беру встроенное ядро Xray: новые модули такое до IP не пускают")
             forceBuiltin = true
-            return try { startOnce(ctx, configJson, onLog) } finally { forceBuiltin = false }
+            return try { startOnce(ctx, configJson, onLog, claimed = claimed) } finally { forceBuiltin = false }
         }
-        val ok = startOnce(ctx, configJson, onLog)
+        val ok = startOnce(ctx, configJson, onLog, claimed = claimed)
         if (!moduleInUse) return ok
         // Процесс поднялся и открыл SOCKS — это ещё НЕ удача модуля: удачу
         // засчитывает MainActivity, когда через модуль встал проверенный
@@ -244,7 +249,9 @@ object XrayEngine {
         onLog("⚠️ Модуль Xray не поднялся ($why) — запускаю встроенное ядро" +
             (if (off) " · модуль выключен после трёх отказов" else ""))
         forceBuiltin = true
-        return try { startOnce(ctx, configJson, onLog) } finally { forceBuiltin = false }
+        // Порт отпущен упавшим модулем — встроенному ядру тот же (sing-box
+        // при гонке уже смотрит на него).
+        return try { startOnce(ctx, configJson, onLog, keepPort = claimed) } finally { forceBuiltin = false }
     }
 
     // ПЕРЕЗАПУСК ОДНОГО XRAY — ТУННЕЛЬ НЕ ТРОГАЕМ.
@@ -267,7 +274,7 @@ object XrayEngine {
     }
 
     private fun startOnce(ctx: Context, configJson: String, onLog: (String) -> Unit,
-                          keepPort: Boolean = false): Boolean {
+                          keepPort: Boolean = false, claimed: Boolean = false): Boolean {
         stop()
         val orphans = reapOrphans()
         if (orphans > 0 && !keepPort) onLog("♻️ Погасил брошенный Xray от прошлого запуска ($orphans)")
@@ -276,7 +283,7 @@ object XrayEngine {
         if (!fromModule && !binary(ctx).canExecute()) { lastError = "бинарник Xray не найден/не исполняемый"; return false }
         // Порт только что отпущен убитым процессом — ждём, пока освободится.
         if (keepPort) { for (i in 1..15) { if (ClashApi.free(port)) break; Thread.sleep(200) } }
-        else claim()
+        else if (!claimed) claim()
         return try {
             val cfg = File(ctx.filesDir, "xray_config.json")
             val ready = withSocks(retargetDpi(cloudflareSafe(resolveServer(configJson, onLog), onLog)))
@@ -314,9 +321,18 @@ object XrayEngine {
             }, "xray-log").apply { isDaemon = true }.start()
 
             // Ждём, пока SOCKS начнёт принимать соединения.
+            //
+            // ПРОГРЕВ — В ФОНЕ (3.9.9). Он был здесь же, синхронно, с потолком
+            // 12 с: всё это время sing-box не стартовал, а человек смотрел на
+            // кольцо. На живой ноде прогрев — 1,2 с (эмулятор 08.12), на
+            // мёртвой — до 12 с впустую. Замер канала после старта и так
+            // идёт через Xray; прогрев ему только помогает, ждать его незачем.
             for (i in 1..25) {
                 if (!p.isAlive) { lastError = "процесс Xray завершился (код ${p.exitValue()})"; return false }
-                if (socksAlive()) { warmUp(onLog); return true }
+                if (socksAlive()) {
+                    Thread({ warmUp(onLog) }, "xray-warmup").apply { isDaemon = true }.start()
+                    return true
+                }
                 Thread.sleep(200)
             }
             lastError = "Xray запущен, но SOCKS $port не отвечает"
@@ -490,7 +506,9 @@ object XrayEngine {
             }
             onLog("🔥 Прогрев Xray: HTTP $code за ${System.currentTimeMillis() - t} мс")
         } catch (t: Throwable) {
-            onLog("⚠️ Прогрев Xray не прошёл: ${t.message}")
+            // Xray уже погасили (гонку выиграл sing-box, смена ноды) — это не
+            // провал прогрева, молчим.
+            if (running) onLog("⚠️ Прогрев Xray не прошёл: ${t.message}")
         }
     }
 
@@ -500,6 +518,9 @@ object XrayEngine {
             true
         }
     } catch (_: Throwable) { false }
+
+    // Текущий процесс — сверить, тот ли это ещё Xray, что мы поднимали.
+    fun current(): Process? = proc
 
     fun stop() = kill(detach())
 

@@ -198,7 +198,10 @@ object Blackbox {
         msg.startsWith("🛡") || msg.startsWith("🧹") || msg.startsWith("   DNS оператора") ||
         // Шейпер: новая форма, пересборка на лету, спасение канала, стоп-кран — редко
         // и ровно то, по чему потом судят, помог ли он (3.9.8).
-        msg.startsWith("🧬")
+        msg.startsWith("🧬") ||
+        // Смена потока и переподъём на лету (Amnezia, гонка ядер, 3.9.9) — по ним
+        // видно, сколько раз канал спасали без разрыва.
+        msg.startsWith("🔀") || msg.startsWith("♻️") || msg.startsWith("🔋")
 
     // Поток логов самих ядер (sing-box, Xray, ByeDPI).
     //

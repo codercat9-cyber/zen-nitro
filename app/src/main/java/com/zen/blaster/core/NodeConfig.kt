@@ -19,12 +19,13 @@ object NodeConfig {
     fun traitKey(n: Node) = "${n.addr}:${n.port}"
     fun keyOf(n: Node) = "${n.addr}:${n.port}|${n.name}"
 
-    // Нода, которую надо поднимать через Xray: транспорт только его, или она
-    // уже вставала только через него, или так вставали две её соседки по
-    // входу (у Триллера десятки каскадов на одном адресе с одной настройкой).
-    fun xrayNeighbours(prefs: Prefs, n: Node): Int =
-        prefs.xrayNodes().count { it != traitKey(n) && it.substringBeforeLast(':') == n.addr }
-
+    // Кто ведёт ноду, когда гонки нет (ядро выбрано руками или Xray нет).
+    //
+    // Урока «соседей по входу» больше нет (08.12.2026): две ноды на том же
+    // адресе, вставшие через Xray, переводили на Xray и Hysteria2 по UDP, и
+    // на любой сети. «ОБХОД № 3» так висел на «Проверяю канал (3/3)», а
+    // sing-box в этой сети поднимал его сразу. Теперь такие ноды ядра
+    // поднимают наперегонки (raceable) — гадать не нужно.
     fun prefersXray(ctx: Context, prefs: Prefs, n: Node): Boolean {
         if (!XrayEngine.available(ctx)) return false
         if (XrayEngine.handles(n)) return true
@@ -35,9 +36,27 @@ object NodeConfig {
         // Sirius. sing-box остаётся вторым ядром — и первым для нод, что
         // встают только на нём (Prefs.singboxNodes).
         if (n.type == "VLESS" && XrayEngine.bothPossible(n) && traitKey(n) !in prefs.singboxNodes()) return true
-        return XrayEngine.bothPossible(n) &&
-            (traitKey(n) in prefs.xrayNodes() || xrayNeighbours(prefs, n) >= 2)
+        return XrayEngine.bothPossible(n) && traitKey(n) in prefs.xrayNodes()
     }
+
+    // ГОНКА ЯДЕР (3.9.9). Ноду умеют оба ядра, ядро — «Авто», Xray есть:
+    // поднимают оба сразу, sing-box замеряет канал через каждого и ведёт
+    // трафик через того, кто ответил (ZenVpnService.raceCores). Вместо
+    // «угадать ядро → 20–45 с ждать → гасить → второе ядро» — секунды.
+    fun raceable(ctx: Context, prefs: Prefs, n: Node): Boolean =
+        prefs.tunnelEngine == 0 && XrayEngine.available(ctx) &&
+            XrayEngine.bothPossible(n) && !XrayEngine.handles(n)
+
+    // Кого в гонке ждать первым: на него смотрит селектор до замера, и ему
+    // фора, если второй ответил чуть раньше. Сначала урок ЭТОЙ сети, потом
+    // старая память ноды, потом привычка: VLESS — Xray, Hysteria2 — sing-box.
+    fun xrayFirst(ctx: Context, prefs: Prefs, n: Node): Boolean =
+        when (prefs.coreWin(NetInfo.carrierKey(ctx), traitKey(n))) {
+            "xray" -> true
+            "box" -> false
+            else -> if (n.type == "VLESS") traitKey(n) !in prefs.singboxNodes()
+                    else traitKey(n) in prefs.xrayNodes()
+        }
 
     // Разгон Hysteria2: сколько заявлять ядру. См. подробности в истории —
     // вслепую заявленный Brutal на сотовой связи топит сам себя.
@@ -72,7 +91,15 @@ object NodeConfig {
         prefs.applyTuning()
         LightHello.pqNow = (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) && "${n.addr}:${n.port}" in prefs.pqNodes()
         val dpiOn = prefs.dpiEnabled
-        val viaXray = prefersXray(ctx, prefs, n)
+        // Ядро, выбранное руками, действует и здесь (плитка, always-on), как в
+        // приложении: sing-box — кроме транспортов, которых он не умеет.
+        val pinned = prefs.tunnelEngine
+        val race = raceable(ctx, prefs, n)
+        val viaXray = when (pinned) {
+            1 -> XrayEngine.handles(n) && XrayEngine.available(ctx)
+            2 -> XrayEngine.available(ctx)
+            else -> race || prefersXray(ctx, prefs, n)
+        }
         val fp = if (prefs.armor) ConfigBuilder.pickFingerprint() else ""
         val front = when {
             n.wlLike() -> ""
@@ -96,7 +123,8 @@ object NodeConfig {
             localProxy = prefs.tunnelMode == "tun_proxy", localUser = prefs.localUser,
             localPass = if (prefs.localAuth) prefs.localPass else "",
             dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(),
-            chainViaDpi = prefs.chainVpnViaDpi && dpiOn
+            chainViaDpi = prefs.chainVpnViaDpi && dpiOn,
+            race = race, xrayFirst = race && xrayFirst(ctx, prefs, n)
         ).toString()
         return box to xray
     }

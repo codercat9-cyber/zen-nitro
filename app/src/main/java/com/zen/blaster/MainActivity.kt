@@ -241,6 +241,9 @@ class MainActivity : ComponentActivity() {
     @Volatile private var coreRejected = false
     // Xray получил от сервера настоящий сертификат вместо Reality (ключи не сходятся).
     @Volatile private var xrayRealCert = false
+    // Эта попытка — гонка ядер (sing-box и Xray разом): второго ядра ждать
+    // не из чего, отказ одного ядра — ещё не повод бросать попытку.
+    @Volatile private var attemptRace = false
     // Проба той же ноды с полным Chrome (сервер REALITY ≥ 26.9 требует постквантовый
     // ключ, см. core/LightHello.pqNow). Запоминаем ноду, только если встала.
     private var pqAttemptFor = ""
@@ -400,7 +403,8 @@ class MainActivity : ComponentActivity() {
     private val awgReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context?, i: Intent?) {
             if (i == null) return
-            i.getStringExtra(ZenAwgService.B_LOG)?.let { log(it) }
+            // В журнал строку уже записала сама служба (процесс :awg) — здесь только экран.
+            i.getStringExtra(ZenAwgService.B_LOG)?.let { log(it, journal = false) }
             i.getStringExtra(ZenAwgService.B_STAGE)?.let { Stats.stage.value = it }
             if (i.hasExtra(ZenAwgService.B_UP)) Stats.up.value = i.getLongExtra(ZenAwgService.B_UP, 0)
             if (i.hasExtra(ZenAwgService.B_DOWN)) Stats.down.value = i.getLongExtra(ZenAwgService.B_DOWN, 0)
@@ -424,16 +428,21 @@ class MainActivity : ComponentActivity() {
 
     // Запрос разрешения VPN (VpnService.prepare).
     private var vpnAskedAt = 0L
+    // Окно согласия открыто — сторож подключения не считает время (человек читает).
+    @Volatile private var vpnAsking = false
     private fun askVpn(prep: Intent) {
         vpnAskedAt = android.os.SystemClock.elapsedRealtime()
+        vpnAsking = true
         vpnPermission.launch(prep)
     }
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        vpnAsking = false
         if (res.resultCode == RESULT_OK) {
             pendingAwg?.let { startAwg(it); pendingAwg = null }
                 ?: pendingConfig?.let { startTunnel(it) }
         } else {
             connState.intValue = 0; pendingAwg = null; log("❌ Разрешение VPN не выдано")
+            ++connectAttempt   // сторож этой попытки — молча на покой: не «нода не поднялась»
             // Отказ быстрее, чем человек успел бы прочесть окно, — значит,
             // окна и не было (подсказка из INCY). На Xiaomi/HyperOS система
             // молча глушит его без «всплывающих окон в фоне»; везде — если
@@ -488,6 +497,7 @@ class MainActivity : ComponentActivity() {
         // Приложение открыли, а Amnezia уже работает — сразу выходим мимо её туннеля.
         if (prefs.awgRunning) com.zen.blaster.vpn.AwgProtect.bind(this)
         prefs.applyTuning()
+        prefs.syncEngineFlag()        // выбор ядра — и для процесса :awg (см. Prefs.engineAwgFile)
         // Основа HWID для панелей с лимитом устройств (см. Subscriptions.device):
         // ANDROID_ID постоянен для пары «устройство + ключ подписи приложения».
         com.zen.blaster.core.Subscriptions.deviceId = try {
@@ -540,6 +550,12 @@ class MainActivity : ComponentActivity() {
                     }
                     false -> { prefs.forgetXrayNode(traitKey(n)); prefs.rememberSingboxNode(traitKey(n)) }
                     null -> {}
+                }
+                // Гонка: урок сети служба уже записала (Prefs.coreWin); здесь —
+                // общий, для сетей, где эта нода ещё не поднималась.
+                if (attemptRace) when (ZenVpnService.raceWinner) {
+                    ConfigBuilder.RACE_XRAY -> { prefs.forgetSingboxNode(traitKey(n)); prefs.rememberXrayNode(traitKey(n)) }
+                    ConfigBuilder.RACE_BOX -> { prefs.forgetXrayNode(traitKey(n)); prefs.rememberSingboxNode(traitKey(n)) }
                 }
                 cascadeTried.clear(); cascadeIdle = 0; pqTriedFor = ""
                 n.lastOkAt = System.currentTimeMillis()
@@ -599,6 +615,8 @@ class MainActivity : ComponentActivity() {
         // Чёрный ящик открываем до всего остального: пусть застанет и загрузку
         // подписок, и первую попытку подключения.
         com.zen.blaster.core.Blackbox.init(this)
+        // Почему умирали наши процессы с прошлого раза — словами системы (ExitLog).
+        kotlin.concurrent.thread(name = "zen-exitlog", isDaemon = true) { com.zen.blaster.core.ExitLog.record(this) }
         com.zen.blaster.core.Blackbox.note(
             "▶ приложение открыто · ${com.zen.blaster.core.NetInfo.line(this)}")
 
@@ -697,14 +715,26 @@ class MainActivity : ComponentActivity() {
         val cb = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val raw = cb.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
         if (raw.isEmpty()) { toast("Буфер пуст"); log("⚠️ Буфер обмена пуст"); return }
+        importText(raw, "Из буфера")
+    }
 
+    // Ссылки, подписки и профили Amnezia — из буфера и из «Поделиться».
+    // 09.12.2026: «Поделиться» ссылкой vless:// в Zen отвечало «Не разобрал
+    // конфиг Amnezia» — всё, что приходило так, считалось профилем Amnezia.
+    private fun importText(raw: String, src: String) {
         // Конфиг Amnezia узнаётся по заголовку секции или своей схеме.
         if (raw.startsWith("vpn://") || raw.contains("[Interface]")) {
-            importAwg(raw); toast("Профиль Amnezia добавлен"); return
+            if (importAwg(raw)) toast("Профиль Amnezia добавлен"); return
         }
 
         val lines = raw.split('\n', '\r').map { it.trim() }.filter { it.contains("://") }
-        if (lines.isEmpty()) { toast("В буфере нет ссылки"); log("⚠️ В буфере нет ссылки"); return }
+        if (lines.isEmpty()) {
+            // Без ссылок — может быть JSON-профиль Amnezia.
+            if (com.zen.blaster.core.AwgParser.parseAny(raw) != null) {
+                if (importAwg(raw)) toast("Профиль Amnezia добавлен"); return
+            }
+            toast("Здесь нет ссылки"); log("⚠️ $src: нет ни ссылки, ни профиля Amnezia"); return
+        }
 
         val have = prefs.subscriptions().map { it.url }.toHashSet()
         var added = 0
@@ -722,9 +752,9 @@ class MainActivity : ComponentActivity() {
             prefs.addSubscription(name, u)
             added++
         }
-        if (added == 0) { toast("Это уже добавлено"); log("• В буфере $dup уже известных ссылок"); return }
+        if (added == 0) { toast("Это уже добавлено"); log("• $src: $dup уже известных ссылок"); return }
         toast(if (added == 1) "Добавлено" else "Добавлено: $added")
-        log("➕ Из буфера: $added" + if (dup > 0) " (повторов: $dup)" else "")
+        log("➕ $src: $added" + if (dup > 0) " (повторов: $dup)" else "")
         loadServers()
     }
 
@@ -800,13 +830,13 @@ class MainActivity : ComponentActivity() {
             i.hasExtra(Intent.EXTRA_TEXT) -> i.getStringExtra(Intent.EXTRA_TEXT)
             else -> null
         } ?: return
-        importAwg(text)
+        importText(text.trim(), "Поделиться")
     }
 
     // Импорт профиля Amnezia: .conf, vpn://-ссылка или JSON.
-    private fun importAwg(text: String) {
+    private fun importAwg(text: String): Boolean {
         var p = com.zen.blaster.core.AwgParser.parseAny(text)
-        if (p == null) { log("❌ Не разобрал конфиг Amnezia (ждал .conf, vpn:// или JSON)"); return }
+        if (p == null) { log("❌ Не разобрал конфиг Amnezia (ждал .conf, vpn:// или JSON)"); return false }
         // У голого .conf имени нет, и все такие профили звались «Amnezia» —
         // второй молча затирал первый (14.10.2026: из двух импортированных
         // серверов в списке остался один). Тот же сервер — обновляем, другой —
@@ -818,6 +848,7 @@ class MainActivity : ComponentActivity() {
         selectedAwg.intValue = awgProfiles.indexOfFirst { it.name == p.name }.coerceAtLeast(0)
         prefs.selectedAwg = selectedAwg.intValue
         log("✅ Профиль «${p.name}» добавлен · ${p.badge()} · ${p.host}")
+        return true
     }
 
     // ------------------------------------------------------------- логика
@@ -851,8 +882,9 @@ class MainActivity : ComponentActivity() {
     // Список на вкладке LOGS живёт в памяти и умирает вместе с приложением.
     // Всё то же самое зеркалим в чёрный ящик: во время сеанса — целиком,
     // вне его — только жалобы (см. Blackbox).
-    private fun log(msg: String) {
+    private fun log(msg: String, journal: Boolean = true) {
         logLines.add(msg); if (logLines.size > 300) logLines.removeAt(0)
+        if (!journal) return
         // ПОДМЕНА ИМЕНИ НЕ ПРИНЯТА — СРАЗУ, А НЕ С ТРЕТЬЕЙ ПОПЫТКИ (26.11.2026).
         // 24.11 XHTTP-нода «AI🤖» дважды падала с подменой на sun9-1.userapi.com
         // («peer cert is invalid»: сервер показал свой сертификат, а не VK) и
@@ -1711,27 +1743,31 @@ class MainActivity : ComponentActivity() {
         // 14.08.2026 это сменило ядро у нод, которые прекрасно работали через
         // sing-box, и перестали работать ВСЕ разом. Менять рабочее ради
         // красивой идеи нельзя, поэтому откат к прежнему правилу.
-        // Нода, которая в прошлый раз встала только через Xray, — сразу им.
+        // ГОНКА ЯДЕР ВМЕСТО ДОГАДКИ (3.9.9).
         //
-        // И СОСЕДИ ПО ВХОДУ. У Триллера десятки каскадов сидят на одном входе
-        // (91.243.86.67, разные порты) с одной и той же настройкой сервера.
-        // 04.11, Tele2: sing-box их не поднимал, встроенный Xray — за 5 с, и
-        // каждая нода заново теряла по 17–20 с на sing-box, прежде чем
-        // узнать то же, что уже знали её соседи. Две соседки по адресу,
-        // вставшие только через Xray, — урок для всего входа.
-        val xr = prefs.xrayNodes()
-        val selfXray = n != null && traitKey(n) in xr
-        val neighbours = n?.let { com.zen.blaster.core.NodeConfig.xrayNeighbours(prefs, it) } ?: 0
-        val remembered = n != null && XrayEngine.bothPossible(n) && (selfXray || neighbours >= 2)
+        // Здесь жила память «в прошлый раз встала через Xray — сразу им» и
+        // урок «соседей по входу». 08.12.2026 она подвела: «ОБХОД № 3»
+        // (Hysteria2) висел на Xray «по памяти», а sing-box в этой сети
+        // поднимал его сразу. Ноду, которую умеют оба ядра, при ядре «Авто»
+        // теперь поднимают оба разом (ZenVpnService.raceCores); память —
+        // только кого ждать первым, и своя для каждой сети (Prefs.coreWin).
         val autoXray = vpnOn && n != null && com.zen.blaster.core.NodeConfig.prefersXray(this, prefs, n)
-        if (remembered && forceXray == null && prefs.tunnelEngine == 0)
-            log(if (selfXray) "🧠 «${n!!.name}» в прошлый раз поднялась только через Xray — сразу через него"
-                else "🧠 Соседи «${n!!.name}» по входу ${n.addr} ($neighbours) встают только через Xray — сразу через него")
         coreRejected = false
         xrayRealCert = false
         attemptForceXray = forceXray
         val pinned = prefs.tunnelEngine          // 0 авто, 1 sing-box, 2 Xray
+        val race = vpnOn && n != null && forceXray == null && pinned == 0 &&
+            com.zen.blaster.core.NodeConfig.raceable(this, prefs, n)
+        val raceXFirst = race && com.zen.blaster.core.NodeConfig.xrayFirst(this, prefs, n!!)
+        attemptRace = race
+        if (race) {
+            val lesson = prefs.coreWin(com.zen.blaster.core.NetInfo.carrierKey(this), traitKey(n!!))
+            log("🏁 «${n.name}» умеют оба ядра — поднимаю sing-box и Xray наперегонки, первым жду " +
+                (if (raceXFirst) "Xray" else "sing-box") +
+                (if (lesson.isNotEmpty()) " (в этой сети в прошлый раз ответил он)" else ""))
+        }
         val viaXray = when {
+            race -> true                         // Xray тоже поднимается — за SOCKS «proxy-x»
             forceXray != null -> forceXray && XrayEngine.available(this)  // это откат
             // sing-box выбран руками, а транспорт ему не по силам (XHTTP, …):
             // 21.11 на Tele2 «Обход-6» с XHTTP так упала 10 раз за 3 с
@@ -1757,7 +1793,9 @@ class MainActivity : ComponentActivity() {
             (traitKey(n) in prefs.pqNodes() || pqAttemptFor == keyOf(n))
         if (com.zen.blaster.core.LightHello.pqNow) log(if (pqAttemptFor == keyOf(n!!)) "🔑 Пробую ту же ноду с полным Chrome (X25519MLKEM768)"
             else "🔑 Сервер «${n.name}» требует постквантовое приветствие (REALITY ≥ 26.9) — полный Chrome с X25519MLKEM768")
-        if (n != null) tuneForConnect(n, viaXray)   // шейпер: форма пакетов — не ноды
+        // В гонке форма — под того, кого ждём первым; взял другой — служба
+        // снимет сеанс без награды (Shaper.drop).
+        if (n != null) tuneForConnect(n, if (race) raceXFirst else viaXray)   // шейпер: форма пакетов — не ноды
         // Разбор ошибок ядра (CoreAutopsy) узнаёт адрес ноды и шлёт ей её же имя.
         if (n != null) { com.zen.blaster.core.CoreAutopsy.nodeHost = n.addr
             com.zen.blaster.core.CoreAutopsy.nodeSniName = n.sni.ifEmpty { n.host } }
@@ -1827,12 +1865,12 @@ class MainActivity : ComponentActivity() {
             if (n!!.raw.isNotEmpty())
                 log("⚖ Группа провайдера целиком: ${com.zen.blaster.core.XrayEngine.groupSize(n)} серверов " +
                     "с балансировщиком → ядро Xray: зависнет один — Xray сам уйдёт на другой (как у INCY)")
-            else if (n.type == "Hysteria2")
+            else if (n.type == "Hysteria2" && !race)
                 log("🧩 Hysteria2 → ядро Xray" + (if (prefs.armor && !n.wl)
                     " · шум перед рукопожатием как у Amnezia" +
                         (if (bait.isNotEmpty()) " (приманки I1–I5 из AWG-профиля: ${bait.size})" else "")
                     else ""))
-            else log("🧩 Транспорт ${n.transport.uppercase()} → ядро Xray")
+            else if (!race) log("🧩 Транспорт ${n.transport.uppercase()} → ядро Xray")
             // Аварийную ноду через ByeDPI не пускаем: он корёжит то самое
             // приветствие, которое мы делаем похожим на обычный поход на сайт.
             // На стороне sing-box это уже так — приводим Xray к тому же.
@@ -1859,13 +1897,16 @@ class MainActivity : ComponentActivity() {
             lanPass = if (prefs.lanProxy) prefs.ensureLanPass() else prefs.lanPass,
             localProxy = prefs.tunnelMode == "tun_proxy", localUser = prefs.localUser,
             localPass = if (prefs.localAuth) prefs.localPass else "",
-            dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(), chainViaDpi = chainOn
+            dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(), chainViaDpi = chainOn,
+            race = race, xrayFirst = raceXFirst
         ).toString()
         // Hysteria2 через Xray: заявленных скоростей Xray не берёт (у него свой
         // контроль перегрузки), отпечатка TLS у QUIC нет — и в журнале этого
         // не пишем. Было «Brutal 6↓ / 1↑» и «отпечаток chrome, padding, xudp»
         // при подъёме через Xray — неправда (07.11, Bypass-hy2-AT).
-        val hyViaXray = n?.type == "Hysteria2" && viaXray
+        // В гонке журнал говорит о том ядре, которое ждём первым.
+        val shownXray = if (race) raceXFirst else viaXray
+        val hyViaXray = n?.type == "Hysteria2" && shownXray
         if (n?.type == "Hysteria2" && !hyViaXray) {
             val (bd, bu) = brutal()
             if (bd > 0) log("⚡ Hysteria2 в режиме Brutal: $bd↓ / $bu↑ Мбит/с")
@@ -1876,17 +1917,17 @@ class MainActivity : ComponentActivity() {
         // Журнал называет то, что реально уходит в провод: отпечаток (edge —
         // приветствие в один пакет) и нарезку приветствия у Xray (выход frag).
         if (prefs.armor) log(
-            if (hyViaXray) "🛡 Броня: шум перед рукопожатием (как у Amnezia), IPv6 off"
+            if (hyViaXray) "🛡 Броня: шум перед рукопожатием (как у Amnezia)" + (if (prefs.ipv6) ", IPv6 вкл" else ", IPv6 off")
             else if (n?.raw?.isNotEmpty() == true && n?.wlLike() != true) "🛡 Броня группы: отпечаток → ${com.zen.blaster.core.XrayEngine.LIGHT_FP} (Chrome 120 без постквантового ключа)" + (if (prefs.fragOn) ", нарезка приветствия по 100–200 Б" else "")
             else if (n?.raw?.isNotEmpty() == true) "🛡 Белосписочная группа — конфиг провайдера как есть, приветствие целиком"
-            else "🛡 Броня: отпечаток ${if (viaXray) com.zen.blaster.core.XrayEngine.xrayFp(fp, n?.pbk?.isNotEmpty() == true) else ConfigBuilder.lastFingerprint}" +
-                (if (viaXray && dpiOn && prefs.chainVpnViaDpi) ", через ByeDPI"
-                 else if (viaXray && prefs.antiMl && n?.pbk?.isNotEmpty() == true) ", Reality целым приветствием (маскировка от ИИ)"
-                 else if (viaXray && n?.wlLike() != true && prefs.fragOn) ", нарезка приветствия по 100–200 Б"
-                 else if (viaXray && n?.wlLike() == true) ", приветствие целиком (имя разрешённое)" else "") +
-                (if (viaXray && prefs.muxOn && n?.flow.isNullOrEmpty() && n?.transport?.lowercase() !in setOf("xhttp", "splithttp")) ", mux" else "") +
+            else "🛡 Броня: отпечаток ${if (shownXray) com.zen.blaster.core.XrayEngine.xrayFp(fp, n?.pbk?.isNotEmpty() == true) else ConfigBuilder.lastFingerprint}" +
+                (if (shownXray && dpiOn && prefs.chainVpnViaDpi) ", через ByeDPI"
+                 else if (shownXray && prefs.antiMl && n?.pbk?.isNotEmpty() == true) ", Reality целым приветствием (маскировка от ИИ)"
+                 else if (shownXray && n?.wlLike() != true && prefs.fragOn) ", нарезка приветствия по 100–200 Б"
+                 else if (shownXray && n?.wlLike() == true) ", приветствие целиком (имя разрешённое)" else "") +
+                (if (shownXray && prefs.muxOn && n?.flow.isNullOrEmpty() && n?.transport?.lowercase() !in setOf("xhttp", "splithttp")) ", mux" else "") +
                 (if (prefs.antiMl) ", keepalive вразнобой" else "") +
-                ", IPv6 off" + (if (prefs.blockQuic && n?.quic() != true) ", QUIC → TCP" else "") +
+                (if (prefs.ipv6) ", IPv6 вкл" else ", IPv6 off") + (if (prefs.blockQuic && n?.quic() != true) ", QUIC → TCP" else "") +
                 if (dpiOn) ", фрагментация TLS (ByeDPI)" else "")
         // В режиме прокси системный VPN не поднимается — согласие не нужно.
         val prep = if (proxyMode) null else VpnService.prepare(this)
@@ -1904,7 +1945,8 @@ class MainActivity : ComponentActivity() {
         // и есть вторая попытка — по кругу не ходим.
         // Сторож подключения: откат на второе ядро и разбор, почему не вышло.
         if (vpnOn && n != null) {
-            val canFallback = forceXray == null && pinned == 0 &&
+            // В гонке второе ядро уже было — оно поднималось вместе с первым.
+            val canFallback = !race && forceXray == null && pinned == 0 &&
                 XrayEngine.bothPossible(n) && XrayEngine.available(this)
             val gen = ++connectAttempt
             // СКОЛЬКО ЖДАТЬ, ПРЕЖДЕ ЧЕМ РЕШИТЬ, ЧТО НЕ ВЫШЛО.
@@ -1940,11 +1982,19 @@ class MainActivity : ComponentActivity() {
                 // съел 10.6 с из 20, ядру осталось девять, и рабочую ноду
                 // записали в «не отозвался». Пауза — не больше 12 с.
                 var paused = 0L
-                while (waited < waitMs && !(coreRejected && canFallback && !viaXray) && !(xrayRealCert && viaXray)) {
+                // В гонке рано сдаёмся, только если отказали ОБА ядра.
+                val doomed = { if (race) coreRejected && xrayRealCert
+                               else (coreRejected && canFallback && !viaXray) || (xrayRealCert && viaXray) }
+                // Окно согласия VPN (первое подключение) — отсчёт стоит, до 5 мин.
+                // 09.12.2026 эмулятор: пока окно висело, сторож дважды записал «не
+                // поднялось ни через sing-box, ни через Xray» и начал заново.
+                var asking = 0L
+                while (waited < waitMs && !doomed()) {
                     kotlinx.coroutines.delay(250)
+                    if (gen != connectAttempt || connState.intValue == 2) break
+                    if (vpnAsking && asking < 300_000L) { asking += 250; continue }
                     if (com.zen.blaster.core.Resolver.busy() && paused < 12_000L) paused += 250
                     else waited += 250
-                    if (gen != connectAttempt || connState.intValue == 2) break
                 }
                 // КАНАЛ УЖЕ ЖИВОЙ — ДАЁМ ПРОВЕРКАМ ДОЙТИ.
                 //
@@ -1969,7 +2019,7 @@ class MainActivity : ComponentActivity() {
                 // verification failed» на тех же ключах. Ни второе ядро, ни
                 // встроенное вместо модуля, ни повтор без ByeDPI ключей не
                 // исправят — сразу дальше, как если бы второго ядра не было.
-                val deadKeys = xrayRealCert && viaXray
+                val deadKeys = if (race) xrayRealCert && coreRejected else xrayRealCert && viaXray
                 // НУЛЕВОЙ ОТКАТ — ПОСТКВАНТОВОЕ ПРИВЕТСТВИЕ (07.12.2026).
                 //
                 // «Настоящий сертификат» / «reality verification failed» бывают не
@@ -1977,7 +2027,7 @@ class MainActivity : ComponentActivity() {
                 // (Xray ≥ 26.9) не узнаёт приветствие без X25519MLKEM768 — а оба наших
                 // лёгких (hellochrome_120, edge) без него. «ОБХОД № 11» 28.11 — ровно
                 // такой случай. Та же нода с полным Chrome различит: встала — запомним.
-                val pqTry = (deadKeys || coreRejected) && !com.zen.blaster.core.LightHello.pqNow &&
+                val pqTry = (deadKeys || coreRejected || (race && xrayRealCert)) && !com.zen.blaster.core.LightHello.pqNow &&
                     (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) && pqTriedFor != keyOf(n)
                 if (pqTry) {
                     log("🔑 Сервер REALITY не узнал лёгкое приветствие — новые серверы (Xray ≥ 26.9) требуют " +
@@ -2096,6 +2146,7 @@ class MainActivity : ComponentActivity() {
                     // дело может быть не в ноде. Спрашиваем саму сеть.
                     com.zen.blaster.core.Blackbox.outcome(false,
                         if (deadKeys) "Reality: сервер отдал настоящий сертификат — ключи ноды не сходятся, второе ядро не пробую"
+                        else if (race) "не поднялось за ${waitMs / 1000} с ни через sing-box, ни через Xray (гонка ядер)"
                         else "не поднялось за ${waitMs / 1000} с, второго ядра для этой ноды нет")
                     prefs.rememberCarrierLoss(com.zen.blaster.core.NetInfo.carrierKey(this@MainActivity), traitKey(n), lost = true)
                     sniffRegime()
@@ -2250,12 +2301,50 @@ class MainActivity : ComponentActivity() {
 
     private fun startAwg(json: String) {
         prefs.lastAwg = json
-        val i = Intent(this, ZenAwgService::class.java).apply {
-            action = ZenAwgService.ACTION_START
-            putExtra(ZenAwgService.EXTRA_PROFILE, json)
-        }
-        androidx.core.content.ContextCompat.startForegroundService(this, i)
+        prefs.syncEngineFlag()
+        // Вместе с профилем — настройки Zen, которые касаются туннеля (AwgOpts).
+        ZenAwgService.start(this, json)
+        watchAwgStart(json)
     }
+
+    // ПРОЦЕСС AMNEZIA УМЕР, НЕ УСПЕВ НИЧЕГО СКАЗАТЬ (3.9.9).
+    //
+    // 08.12.2026 на телефоне :awg прибило через секунду после старта
+    // (SIGKILL), и кнопка навсегда осталась на «Устанавливаю соединение…» —
+    // сказать «не вышло» было уже некому. Пока идёт подъём, проверяем, жив
+    // ли процесс: умер — причину в журнал (ExitLog) и ещё одна попытка;
+    // умер снова — честно «не поднялось».
+    private var awgWatch: kotlinx.coroutines.Job? = null
+    private fun watchAwgStart(json: String, retry: Boolean = true) {
+        awgWatch?.cancel()
+        awgWatch = lifecycleScope.launch {
+            var gone = 0
+            repeat(45) {
+                kotlinx.coroutines.delay(2000)
+                if (connState.intValue != 1 || engine.intValue != 1) return@launch
+                if (awgProcessAlive()) { gone = 0; return@repeat }
+                if (++gone < 2) return@repeat
+                kotlin.concurrent.thread(isDaemon = true) { com.zen.blaster.core.ExitLog.record(applicationContext) }
+                if (retry) {
+                    log("⚠️ Процесс Amnezia умер посреди подключения — поднимаю ещё раз (причина — в журнале, 💀)")
+                    prefs.lastAwg = json
+                    ZenAwgService.start(this@MainActivity, json)
+                    watchAwgStart(json, retry = false)
+                } else {
+                    log("❌ Процесс Amnezia снова умер посреди подключения — не поднялось (причина — в журнале, 💀)")
+                    com.zen.blaster.core.Blackbox.note("❌ Amnezia: процесс :awg дважды умер посреди подключения")
+                    connState.intValue = 0
+                    Stats.stage.value = ""
+                }
+                return@launch
+            }
+        }
+    }
+
+    private fun awgProcessAlive(): Boolean = try {
+        (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).runningAppProcesses
+            ?.any { it.processName.endsWith(":awg") || it.processName.endsWith(":awg1") } == true
+    } catch (_: Throwable) { true }
 
     private fun stopAwg() {
         ZenAwgService.stopAll(this)
@@ -4043,10 +4132,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val awgCoreVer = androidx.compose.runtime.remember(engine.intValue) {
+            com.zen.blaster.core.CoreModules.active(this@MainActivity, com.zen.blaster.core.CoreModules.AWG)
+                ?.version?.let { "$it (модуль)" } ?: com.zen.blaster.core.AmneziaCore.BUILD
+        }
         Text(
             if (engine.intValue == 1)
-                "VLESS/Hysteria2/TUIC · протоколы Amnezia: AWG 1.5 и 2.0 (Jc/S/H/I), " +
-                "ядро amneziawg-go ${com.zen.blaster.core.AmneziaCore.BUILD}"
+                "протоколы Amnezia: WireGuard, AWG 1.5, 2.0 и 3 (Jc/S/H/I, защита заголовков), " +
+                "ядро amneziawg-go $awgCoreVer"
             else "VLESS (Reality/Vision/WS/gRPC/XHTTP/mKCP), Hysteria2, TUIC, Trojan, Shadowsocks",
             color = ZenGray, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
         )
@@ -4979,7 +5072,6 @@ class MainActivity : ComponentActivity() {
                 colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             ) { Text("ОТКРЫТЬ СИСТЕМНЫЕ НАСТРОЙКИ VPN", color = Color.White, fontSize = 13.sp) }
-            ToggleRow("Только IPv4 → IPv6", prefs.ipv6) { prefs.ipv6 = it }
             ToggleRow("Авто-реконнект при обрыве", prefs.autoReconnect) { prefs.autoReconnect = it }
             ToggleRow("Сам переходить на другую ноду, если выбранная не встаёт", prefs.autoSwitchNode) {
                 prefs.autoSwitchNode = it }
@@ -4987,7 +5079,7 @@ class MainActivity : ComponentActivity() {
                 prefs.holdAwake) { prefs.holdAwake = it }
             }
             SetGroup("СОЕДИНЕНИЕ")
-            SetCard(Icons.Outlined.Tune, "Соединение · VLESS / Reality", "mux, нарезка, QUIC, отпечаток, стек TUN") { TuningSection() }
+            SetCard(Icons.Outlined.Tune, "Соединение · VLESS / Reality", "IPv6, Google через IPv6, mux, нарезка, QUIC, отпечаток, стек TUN") { TuningSection() }
             SetCard(Icons.Outlined.AltRoute, "Маршрутизация", "свои списки: напрямую, через туннель, блок; реклама") { RoutingSection() }
             SetCard(Icons.Outlined.DeveloperBoard, "Память ядер", "предел, сборка мусора, сколько занято сейчас") { MemorySection() }
 
@@ -5465,6 +5557,18 @@ class MainActivity : ComponentActivity() {
     private fun TuningSection() {
         Text("Применяется при следующем подключении. Умолчания — по замерам на телефоне.",
             color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        ToggleRow("🌐 IPv6 через туннель — сайты с IPv6-адресом идут и по нему. Нужен IPv6 у выхода " +
+            "ноды: без него приложения теряют секунды на попытки. Выкл. — только IPv4, IPv6 отбивается " +
+            "сразу (так и под бронёй)", prefs.ipv6) { prefs.ipv6 = it }
+        ToggleRow("🔁 Google, YouTube и Gemini — через IPv6 выхода, если по IPv4 Google считает выход " +
+            "российским, а по IPv6 — нет. Zen меряет сам после подключения и переключает на лету, " +
+            "остальной трафик не трогает. Работает и с выключенным IPv6 выше", prefs.googleV6Auto) {
+            prefs.googleV6Auto = it }
+        Text("Почему Gemini молчит на ноде, где ChatGPT работает: у Google своя база адресов. Через " +
+            "выход сидит много людей из России с геолокацией на телефоне — и Google записывает его " +
+            "IPv4 в Россию, хотя Cloudflare видит Европу. IPv6 того же сервера он часто видит честно. " +
+            "Что Google думает о выходе, журнал пишет строкой 🔎.",
+            color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp, bottom = 4.dp))
         ToggleRow("⚡ Быстрый DNS (Fake-IP) — новому сайту адрес сразу, имя разрешает сервер. Включать, если " +
             "DNS через туннель медленный (журнал: «DNS через туннель: N мс» больше 150); у быстрых — выигрыша нет",
             prefs.fakeIp) { prefs.fakeIp = it }
@@ -5853,6 +5957,7 @@ class MainActivity : ComponentActivity() {
                 "    brain on|off — умный сторож: сам выбирает, ждать, сбросить, встряхнуть или переподнять\n" +
                 "    fakeip on|off — быстрый DNS: новое имя сразу, без круга через туннель (~180 мс)\n" +
                 "    adblock on|off — блокировать рекламу и трекеры\n" +
+                "    ipv6 on|off — IPv6 через туннель · google6 on|off — Google и Gemini через IPv6 выхода, если по IPv4 Google видит Россию\n" +
                 "    mem 0|64|96|128… — предел памяти ядра в МБ (0 — авто) · gc eco|normal|fast — сборка мусора",
             "Покрутить настройки без лазанья по меню. Применится при следующем подключении " +
                 "(или сразу — командой reconnect).",
@@ -6132,6 +6237,8 @@ class MainActivity : ComponentActivity() {
                     "killswitch ${f(prefs.killSwitch)}")
                 out("mode ${prefs.tunnelMode} · auth ${f(prefs.localAuth)} · theme ${prefs.themeId}")
                 out("antiml ${f(prefs.antiMl)} · adblock ${f(prefs.adBlock)} · mem ${prefs.memLimitMb} · gc ${prefs.gcMode}")
+                out("ipv6 ${f(prefs.ipv6)} · google6 ${f(prefs.googleV6Auto)}" + prefs.googleExit(Stats.server.value)?.let {
+                    " · Google видит «${Stats.server.value}»: IPv4 ${it.v4.ifEmpty { "?" }}, IPv6 ${it.v6.ifEmpty { "нет" }}" }.orEmpty())
             }
             "set" -> {
                 val k = parts.getOrNull(1)?.lowercase().orEmpty()
@@ -6141,6 +6248,8 @@ class MainActivity : ComponentActivity() {
                     "mux" -> b?.let { prefs.muxOn = it }
                     "frag" -> b?.let { prefs.fragOn = it }
                     "quic" -> b?.let { prefs.blockQuic = it }
+                    "ipv6" -> b?.let { prefs.ipv6 = it }
+                    "google6" -> b?.let { prefs.googleV6Auto = it }
                     "autoswitch" -> b?.let { prefs.autoSwitchNode = it }
                     "mode" -> when (v.lowercase()) {
                         "tun" -> "tun"; "tun+proxy", "tun_proxy", "tunproxy", "both" -> "tun_proxy"

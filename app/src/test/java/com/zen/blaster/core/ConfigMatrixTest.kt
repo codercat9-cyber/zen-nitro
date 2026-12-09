@@ -94,6 +94,7 @@ class ConfigMatrixTest {
             val cases = mapOf(
                 "tun" to build(n),
                 "tun-geo-ipv6" to build(n, geo = true, ipv6 = true, armor = false),
+                "tun-ipv6-armor" to build(n, ipv6 = true),
                 "tun-dpi-chain" to build(n, dpi = true, chain = true),
                 "proxy" to build(n, proxy = true),
                 "tun-lan" to build(n, lan = true),
@@ -115,6 +116,9 @@ class ConfigMatrixTest {
                 pre = "https://dns.quad9.net/dns-query"),
             "dns-controld-path" to build(nodes[0], doh = "https://76.76.2.11/p0"),
             "dns-tls-port" to build(nodes[0], doh = "tls://1.1.1.1:853"),
+            // Гонка ядер: селектор «proxy» из SOCKS к Xray и своего выхода.
+            "race" to ConfigBuilder.build(nodes[0], geoRouting = true, ipv6 = false, vpnEnabled = true,
+                dpiEnabled = false, viaXray = true, race = true).toString(),
         )
         for ((name, cfg) in special) { assertModern(name, cfg); save(name, cfg) }
     }

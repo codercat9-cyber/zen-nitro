@@ -33,6 +33,8 @@ import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 
 // ============================================================================
 //  ZenVpnService — VpnService + встроенное ядро sing-box (libbox).
@@ -79,6 +81,9 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // только дополнительные проверки. Таймер отката наверху в этот
         // момент рвать туннель не должен.
         @Volatile var channelProven = false
+        // Кто выиграл гонку ядер этой попытки: ConfigBuilder.RACE_XRAY /
+        // RACE_BOX, "" — гонки не было или ещё идёт.
+        @Volatile var raceWinner = ""
 
         // ШТОРКА ТЕЛЕФОНА — то, что видно в уведомлении и на плитке быстрых
         // настроек: служба на переднем плане, нода и что с ней сейчас.
@@ -137,7 +142,14 @@ class ZenVpnService : VpnService(), PlatformInterface {
     private var unlockRx: android.content.BroadcastReceiver? = null
     private fun justWoke() = android.os.SystemClock.elapsedRealtime() - wokeAt < 20_000L
     @Volatile private var xrayConfig: String? = null
-    private val http = okhttp3.OkHttpClient.Builder()
+    // ГОНКА ЯДЕР (3.9.9): участники селектора «proxy» в порядке ожидания
+    // (null — гонки нет), состояние Xray в гонке (0 поднимается, 1 слушает,
+    // -1 не поднялся) и «запаркован» ли он — гонку взял sing-box, Xray
+    // погашен, и поднимать его заново (сторож, встряска, шейпер) незачем.
+    @Volatile private var raceOrder: List<String>? = null
+    @Volatile private var xrayState = 0
+    @Volatile private var xrayParked = false
+    private val http =okhttp3.OkHttpClient.Builder()
         .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
         .proxy(java.net.Proxy.NO_PROXY)
@@ -350,9 +362,12 @@ class ZenVpnService : VpnService(), PlatformInterface {
         com.zen.blaster.core.Blackbox.init(this)
         com.zen.blaster.core.Prefs(this).applyTuning()
         if (intent?.action == ACTION_STOP) { stopVpn(); return START_NOT_STICKY }
+        if (intent?.getStringExtra(EXTRA_CONFIG) == null) kotlin.concurrent.thread(name = "zen-exitlog", isDaemon = true) {
+            com.zen.blaster.core.ExitLog.record(this)       // подъём без приложения — записать некому, кроме нас
+        }
         if (intent?.action == ACTION_XRAY_RESPAWN) {
             val xc = xrayConfig
-            if (running && xc != null) kotlin.concurrent.thread(name = "zen-xray-respawn", isDaemon = true) {
+            if (running && xc != null && !xrayParked) kotlin.concurrent.thread(name = "zen-xray-respawn", isDaemon = true) {
                 say("🧹 Перезапускаю Xray — освобождаю его память, туннель не трогаю")
                 XrayEngine.respawn(this, xc) { m -> sayCore(m) }
             } else say("🧹 Xray сейчас не работает — освобождать нечего")
@@ -392,6 +407,16 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // «Постоянная VPN» (always-on) или после перезапуска. Тогда берём
         // последний рабочий конфиг из настроек.
         val prefs = com.zen.blaster.core.Prefs(this)
+        // ПОДНЯЛА СИСТЕМА (always-on, перезагрузка), а выбрана Amnezia — отдаём
+        // подъём её службе. Раньше здесь поднимался sing-box с прошлой ноды:
+        // человек на Amnezia после перезагрузки оказывался на чужом сервере, а
+        // если Amnezia уже работала — sing-box перехватывал VPN, и она рвалась.
+        if (intent?.getStringExtra(EXTRA_CONFIG) == null && prefs.engine == 1 && prefs.lastAwg.isNotEmpty()) {
+            com.zen.blaster.core.Blackbox.note("↪ подъём системой при выбранной Amnezia — передаю её службе")
+            if (!prefs.awgRunning) try { com.zen.blaster.vpn.ZenAwgService.start(this, prefs.lastAwg) } catch (_: Throwable) {}
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val config = intent?.getStringExtra(EXTRA_CONFIG) ?: prefs.lastConfig
         if (config.isBlank()) {
             say("⚠️ Нет сохранённого конфига — откройте приложение и подключитесь один раз.")
@@ -518,8 +543,12 @@ class ZenVpnService : VpnService(), PlatformInterface {
         refusedHits = 0
         held = false
         channelProven = false
+        raceWinner = ""
+        xrayParked = false
+        xrayState = 0
         com.zen.blaster.core.CoreTrail.reset()
         lineTarget(config, xrayConfig).let { attemptHost = it?.host.orEmpty(); attemptPort = it?.port ?: -1 }
+        raceOrder = if (xrayConfig != null) raceMembers(config) else null
         try {
             // Кеш адресов перед подъёмом НЕ сбрасываем: в нём лежат только
             // ответы шифрованного DoH, а их не подменить (см. Resolver.resolve).
@@ -536,7 +565,9 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // Xray-ядро: нужно для транспортов, которых нет в sing-box (XHTTP, kcp).
             // Поднимаем ДО sing-box — тот сразу пойдёт в его SOCKS 127.0.0.1:10809.
             // Отдельный процесс, потому что два gomobile-рантайма в одном не живут.
-            xrayConfig?.let { cfg ->
+            val raceX = xrayConfig?.takeIf { raceOrder != null }
+            if (raceX != null) startXrayRacing(raceX, gen)
+            else xrayConfig?.let { cfg ->
                 Stats.stage.value = "Поднимаю ядро Xray…"
                 // Какое ядро на самом деле пойдёт: при откате и для голого
                 // VLESS — встроенное, даже если модуль стоит. Раньше здесь
@@ -670,6 +701,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 // интерфейс и про статус, а не про брошенное ядро.
                 closeBox(takeBox(), 4_000)
                 try { ByeDpi.stop() } catch (_: Throwable) {}
+                xrayParked = true             // Xray гонки, если ещё поднимается, погасит себя сам
                 try { XrayEngine.stop() } catch (_: Throwable) {}
                 running = false
                 return
@@ -790,7 +822,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         var changed = false
         for (i in 0 until outs.length()) {
             val o = outs.optJSONObject(i) ?: continue
-            if (o.optString("tag") != "proxy") continue
+            // При гонке ядер свой выход sing-box — «proxy-sb», а «proxy» — селектор без адреса.
+            if (o.optString("tag") !in setOf("proxy", com.zen.blaster.core.ConfigBuilder.RACE_BOX)) continue
             val server = o.optString("server")
             if (server.isEmpty() || com.zen.blaster.core.Resolver.isIpLiteral(server)) continue
             // Сервер должен предъявлять сертификат на своё имя — если SNI не
@@ -1090,7 +1123,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 // его на том же порту сразу, не дожидаясь промахов: туннель и
                 // sing-box живы, им нужен только он.
                 xrayConfig?.let { xc ->
-                    if (running && !XrayEngine.running && !XrayEngine.respawning) {
+                    if (running && !xrayParked && !XrayEngine.running && !XrayEngine.respawning) {
                         say("♻️ Процесс Xray завершился — поднимаю его заново, туннель не трогаю")
                         com.zen.blaster.core.Blackbox.note("♻️ Xray умер под туннелем — перезапуск на порту ${XrayEngine.port}")
                         XrayEngine.respawn(this, xc) { m -> sayCore(m) }
@@ -1620,7 +1653,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     private fun reshapeNow() {
         val p = com.zen.blaster.core.Prefs(this)
         val sh = com.zen.blaster.core.Shaper
-        val xc = xrayConfig
+        val xc = xrayConfig?.takeIf { !xrayParked }
         val rs = sh.reshape(p, xc, sh.bytesNow(), froze = false)
         rs?.say?.forEach { say(it) }
         val c = rs?.config
@@ -1645,7 +1678,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // ШЕЙПЕР: канал замёрз — награда прошлой форме и новая форма на конфиг
         // Xray до его перезапуска. Нода и отпечаток те же, TUN не рвём. Сеть
         // мертва и мимо туннеля — форма ни при чём, её не судим и не меняем.
-        if (deadSince == 0L) com.zen.blaster.core.Shaper.reshape(com.zen.blaster.core.Prefs(this), xrayConfig,
+        if (deadSince == 0L && swapCore(why)) return
+        if (deadSince == 0L && !xrayParked) com.zen.blaster.core.Shaper.reshape(com.zen.blaster.core.Prefs(this), xrayConfig,
             com.zen.blaster.core.Shaper.bytesNow())?.let { rs ->
             rs.config?.let { c ->
                 xrayConfig = c
@@ -1657,7 +1691,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         }
         boxService?.resetNetwork()
         com.zen.blaster.core.Resolver.forgetAll()
-        val xc = xrayConfig
+        val xc = xrayConfig?.takeIf { !xrayParked }
         val xr = if (xc != null && running) XrayEngine.respawn(this, xc) { m -> sayCore(m) } else null
         say("🫸 ${why.replaceFirstChar { it.uppercase() }} — туннель не рву: сбросил соединения ядра" +
             when (xr) {
@@ -1760,7 +1794,9 @@ class ZenVpnService : VpnService(), PlatformInterface {
         var o: org.json.JSONObject? = null
         for (i in 0 until (outs?.length() ?: 0)) {
             val x = outs?.optJSONObject(i)
-            if (x?.optString("tag") == "proxy") { o = x; break }
+            // Селектор гонки ядер адреса не несёт — берём свой выход sing-box.
+            if (x?.optString("tag") in setOf("proxy", com.zen.blaster.core.ConfigBuilder.RACE_BOX) &&
+                x?.optString("type") != "selector") { o = x; break }
         }
         if (o != null && o.optString("type") != "socks") {
             val tls = o.optJSONObject("tls")
@@ -1839,7 +1875,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     Stats.stage.value = "Оператор режет UDP — меняю поток"
                     boxService?.resetNetwork()
                     val xc = xrayConfig
-                    if (xc != null && running && xc.contains("\"hysteria\""))
+                    if (xc != null && running && !xrayParked && xc.contains("\"hysteria\""))
                         XrayEngine.respawn(this, xc) { m -> sayCore(m) }
                     com.zen.blaster.core.Blackbox.note("🛡 прорыв UDP №$udpBreaks: новый поток до «$node» · " +
                         com.zen.blaster.core.NetInfo.line(this))
@@ -2123,7 +2159,9 @@ class ZenVpnService : VpnService(), PlatformInterface {
 
         // 2. живой ли канал вообще (замер до Cloudflare)
         Stats.stage.value = "Проверяю канал…"
-        val delay = raceDelay(tag, gen, List(3) { anyProbe() }) { launched ->
+        val race = raceOrder
+        val delay = if (race != null && tag == "proxy") raceCores(gen, race)
+        else raceDelay(tag, gen, List(3) { anyProbe() }) { launched ->
             Stats.stage.value = "Проверяю канал… ($launched/3)"
         }
         if (!alive(gen) || delay <= 0) return false
@@ -2132,21 +2170,33 @@ class ZenVpnService : VpnService(), PlatformInterface {
         channelProven = true
         say("✅ Канал живой: $delay мс")
         Stats.stage.value = "Канал живой · $delay мс"
-        Thread.sleep(400)
+        // «ПОДКЛЮЧЕНО» — КАК ТОЛЬКО КАНАЛ ДОКАЗАН (3.9.9).
+        //
+        // Дальше шли YouTube и DNS — ещё до 10 с, и всё это время человек
+        // смотрел на кольцо при живом канале. INCY говорит «подключено» по
+        // первому ответу ядра. Обе проверки остаются, но уже после: что они
+        // найдут — в журнал и человеку, туннель от них не зависит.
+        kotlin.concurrent.thread(name = "zen-verify-rest", isDaemon = true) {
+            try { verifyRest(tag, gen) } catch (_: Throwable) {}
+        }
+        return true
+    }
 
+    // Проверки после «Подключено» (см. выше): пробивается ли блокировка и
+    // разрешаются ли имена через туннель.
+    private fun verifyRest(tag: String, gen: Int) {
+        Thread.sleep(600)            // дать «Подключено» и статистике встать
         // 3. САМОЕ ГЛАВНОЕ: пробивается ли блокировка. Дёргаем заблокированный
         //    ресурс через туннель — если ок, значит обход реально работает.
-        if (!alive(gen)) return false
-        Stats.stage.value = "Проверяю обход блокировок…"
+        if (!alive(gen)) return
+        // (стадию на кольце не трогаем: там уже «Подключено»)
         val yt = raceDelay(tag, gen, List(2) { "https://www.youtube.com/generate_204" })
-        if (!alive(gen)) return false
+        if (!alive(gen)) return
         if (yt > 0) {
             say("✅ Обход блокировок работает (YouTube: $yt мс)")
-            Stats.stage.value = "Блокировки пробиты · $yt мс"
         } else {
             say("⚠️ Канал есть, но YouTube не ответил — смените сервер или стратегию DPI.")
             verifyNote = "YouTube не ответил"
-            Stats.stage.value = "Канал есть, обход под вопросом"
             // Сколько пройдёт ЧЕРЕЗ туннель, прежде чем встанет: по этой
             // цифре отличаем заморозку потока на линии от глухого выхода.
             if (alive(gen)) {
@@ -2183,9 +2233,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // определение выхода (тоже по имени) спокойно сработало. Теперь
         // вопрос задаём DNS-модулю ядра (/dns/query) — тем же путём, каким
         // имена разрешают приложения. Не ответил и он — тогда правда беда.
-        Stats.stage.value = "Проверяю DNS…"
         val dns = tunnelDns(gen, listOf("www.wikipedia.org", "www.bbc.com"))
-        if (!alive(gen)) return false
+        if (!alive(gen)) return
         if (dns > 0) {
             say("✅ DNS через туннель: $dns мс")
         } else {
@@ -2198,9 +2247,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     com.zen.blaster.core.Prefs(this).dnsProvider,
                     com.zen.blaster.core.Prefs(this).dnsCustom) + ")")
         }
-        Stats.stage.value = "Готово"
-        Thread.sleep(350)
-        return true
+        verifyNote.takeIf { it.isNotEmpty() }?.let { com.zen.blaster.core.Blackbox.note("⚠️ после подключения: канал есть, но $it") }
     }
 
     // ГДЕ МЫ ВЫШЛИ НА САМОМ ДЕЛЕ.
@@ -2250,8 +2297,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
         Stats.exitPlace.value = ""
         Stats.exitIp.value = ""
         kotlin.concurrent.thread(name = "zen-where", isDaemon = true) {
+            // Режим «Google через IPv6» — сразу, по памяти о ноде: ядро помнит
+            // режим прошлого подъёма (cache_file), а тот мог быть с другой ноды.
+            val google6Known = googleModeFromMemory()
             // Ядро только что поднялось: локальному входу нужно мгновение.
             Thread.sleep(1200)
+            if (!alive(gen) || !running) return@thread
+            val googleSwitched = googleSix(gen, google6Known)
             if (!alive(gen) || !running) return@thread
             val w = com.zen.blaster.core.LocalProbe.where(viaTunnel = true) ?: return@thread
             if (!alive(gen) || !running) return@thread
@@ -2266,7 +2318,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
             val name = Stats.server.value
             val prefs = com.zen.blaster.core.Prefs(this)
             val seen = prefs.aiAccess(name)
-            if (name.isNotEmpty() && (seen == null || System.currentTimeMillis() - seen.third > 12 * 3600_000L)) {
+            val age = System.currentTimeMillis() - (seen?.third ?: 0L)
+            // Проверка 3.9.8 и раньше Gemini не знала — такую повторяем сразу.
+            // Плохой ответ — через 10 мин: путь к Google мог смениться (режим
+            // «через IPv6» включили), а с ним и вердикт. Режим только что
+            // переключился — повторяем немедленно.
+            if (name.isNotEmpty() && (seen == null || age > 12 * 3600_000L || googleSwitched ||
+                    ((!seen.first.contains("Gemini") || !seen.second) && age > 10 * 60_000L))) {
                 val a = com.zen.blaster.core.LocalProbe.ai()
                 if (!alive(gen) || !running) return@thread
                 if (a.openai != null || a.anthropic != null) {
@@ -2276,6 +2334,290 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 }
             }
         }
+    }
+
+    // GOOGLE ЧЕРЕЗ IPv6 ВЫХОДА (3.9.9) — зачем, см. ConfigBuilder.GOOGLE.
+    //
+    // После подъёма: режим по памяти о ноде — сразу; затем (если замер
+    // старше 30 мин) спрашиваем Google, какой он видит выход по IPv4 и по
+    // IPv6, и переключаем режим ядра на лету. Включили — соединения к Google
+    // закрываем: Gemini и YouTube переоткроют их уже по IPv6.
+    @Volatile private var google6On = false
+
+    private fun setGoogleMode(on: Boolean): Boolean {
+        val ok = com.zen.blaster.core.ClashApi.setMode(
+            if (on) com.zen.blaster.core.ConfigBuilder.GOOGLE6_MODE
+            else com.zen.blaster.core.ConfigBuilder.RULE_MODE)
+        if (ok) google6On = on
+        return ok
+    }
+
+    private fun googleModeFromMemory(): Boolean {
+        val p = com.zen.blaster.core.Prefs(this)
+        val name = Stats.server.value
+        val g = p.googleExit(name)
+        val on = p.googleV6Auto && g != null &&
+            com.zen.blaster.core.LocalProbe.wantGoogle6(g.v4, g.v6)
+        // Ядро встаёт — управляющий порт отвечает не в ту же миллисекунду.
+        for (i in 0 until 5) { if (setGoogleMode(on)) break; Thread.sleep(200) }
+        if (on && g != null) com.zen.blaster.core.Blackbox.note(
+            "🔁 Google через IPv6 выхода «$name» (замер: IPv4 — ${g.v4.ifEmpty { "?" }}, IPv6 — ${g.v6})")
+        return on
+    }
+
+    // true — режим на лету переключили (вердикт по Gemini устарел).
+    private fun googleSix(gen: Int, known: Boolean): Boolean {
+        val p = com.zen.blaster.core.Prefs(this)
+        val name = Stats.server.value
+        if (name.isEmpty()) return false
+        val seen = p.googleExit(name)
+        if (seen != null && System.currentTimeMillis() - seen.at < 30 * 60_000L) return false
+        val g = com.zen.blaster.core.LocalProbe.googleExit()
+        if (!alive(gen) || !running) return false
+        if (g.v4 == null && g.v6 == null) return false   // Google не ответил вовсе — судить не по чему
+        var switched = false
+        p.rememberGoogleExit(name, g.v4, g.v6)
+        val fits = com.zen.blaster.core.LocalProbe.wantGoogle6(g.v4, g.v6)
+        val want = p.googleV6Auto && fits
+        val v4s = g.v4 ?: "не ответил"
+        val v6s = g.v6 ?: "нет IPv6"
+        com.zen.blaster.core.Blackbox.note("🔎 Google видит выход «$name»: IPv4 — $v4s, IPv6 — $v6s")
+        if (want != known || want != google6On) {
+            if (setGoogleMode(want)) {
+                switched = want != known
+                val closed = com.zen.blaster.core.ClashApi.closeMatching(com.zen.blaster.core.ConfigBuilder.GOOGLE)
+                val tail = if (closed > 0) " (переоткрыл $closed соед.)" else ""
+                if (want) {
+                    say("🔁 Для Google IPv4 выхода — $v4s, а IPv6 — ${g.v6}: Google, YouTube и Gemini " +
+                        "пускаю через IPv6$tail")
+                    com.zen.blaster.core.Blackbox.note("🔁 Google через IPv6 выхода «$name»: IPv4 — $v4s, " +
+                        "IPv6 — ${g.v6}$tail")
+                } else {
+                    say("↩️ Google снова через IPv4 выхода ($v4s)$tail")
+                    com.zen.blaster.core.Blackbox.note("↩️ Google через IPv4 выхода «$name» ($v4s, IPv6 — $v6s)$tail")
+                }
+            }
+        }
+        val blocked = com.zen.blaster.core.LocalProbe.GOOGLE_BLOCKED
+        if (fits && !want) {
+            say("💡 Для Google IPv4 выхода — $v4s, а IPv6 — ${g.v6}. Включите в настройках " +
+                "«Google, YouTube и Gemini через IPv6» — и Gemini с этой ноды заработает")
+        } else if (!fits && g.v4 in blocked && (g.v6 == null || g.v6 in blocked)) {
+            val msg = "Для Google выход «$name» — $v4s по IPv4" +
+                (if (g.v6 != null) " и ${g.v6} по IPv6" else ", а IPv6 у выхода нет") +
+                ": Gemini с этой ноды не ответит, Google и YouTube покажут эту страну"
+            say("⚠️ $msg")
+            com.zen.blaster.core.Blackbox.note("⚠️ $msg")
+        }
+        return switched
+    }
+
+    // ГОНКА ЯДЕР (3.9.9).
+    //
+    // 08.12.2026: «ОБХОД № 3» и «Bypass-hy2-LV» (Hysteria2) висели на
+    // «Проверяю канал (3/3)» через Xray — выбранный по памяти («в прошлый
+    // раз встала через Xray»), — а sing-box в той же сети поднимал их сразу.
+    // Угадывать ядро и ждать 20–45 с, прежде чем пробовать второе, — это и
+    // был «мозг, который не думает». Теперь ноду, которую умеют оба ядра,
+    // поднимают оба сразу: sing-box держит TUN и селектор «proxy» из двух
+    // выходов — «proxy-x» (SOCKS к Xray) и «proxy-sb» (свой выход), — замеры
+    // идут через каждого внахлёст, трафик переводится на того, кто ответил.
+    // Тот, кого ждём первым (урок этой сети), получает фору в 1,5 с.
+
+    // Участники гонки из конфига (селектор «proxy» с proxy-x и proxy-sb), в
+    // порядке ожидания: урок ЭТОЙ сети важнее порядка, с которым конфиг
+    // собрали (переподъём берёт сохранённый конфиг — он мог устареть).
+    private fun raceMembers(config: String): List<String>? = try {
+        val outs = org.json.JSONObject(config).optJSONArray("outbounds")
+        val sel = (0 until (outs?.length() ?: 0)).mapNotNull { outs?.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == "proxy" && it.optString("type") == "selector" }
+        val m = sel?.optJSONArray("outbounds")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val x = com.zen.blaster.core.ConfigBuilder.RACE_XRAY
+        val b = com.zen.blaster.core.ConfigBuilder.RACE_BOX
+        if (x !in m || b !in m) null
+        else when (com.zen.blaster.core.Prefs(this).coreWin(
+                com.zen.blaster.core.NetInfo.carrierKey(this), "$attemptHost:$attemptPort")) {
+            "xray" -> listOf(x, b)
+            "box" -> listOf(b, x)
+            else -> m.filter { it == x || it == b }
+        }
+    } catch (_: Throwable) { null }
+
+    // Xray в гонке — в своём потоке: sing-box стартует, не дожидаясь его.
+    // Порт и пароль заняты заранее (preclaim) — они уже вписаны в «proxy-x».
+    private fun startXrayRacing(cfg: String, gen: Int) {
+        val viaModule = com.zen.blaster.core.CoreModules.active(this,
+            com.zen.blaster.core.CoreModules.XRAY) != null &&
+            !XrayEngine.builtinNext && !XrayEngine.bareVless(cfg)
+        XrayEngine.preclaim()
+        val xFirst = raceOrder?.firstOrNull() == com.zen.blaster.core.ConfigBuilder.RACE_XRAY
+        say("🏁 Гонка ядер: sing-box и Xray ${XrayEngine.version(this, builtin = !viaModule)}" +
+            (if (viaModule) " (модуль)" else "") + " поднимаю разом — трафик пойдёт через того, кто ответит" +
+            " (первым жду ${if (xFirst) "Xray" else "sing-box"})")
+        kotlin.concurrent.thread(name = "zen-xray-race", isDaemon = true) {
+            val ok = try { XrayEngine.start(this, cfg, claimed = true) { m -> sayCore(m) } } catch (_: Throwable) { false }
+            val mine = XrayEngine.current()
+            if (!alive(gen) || xrayParked) {
+                // Гонка кончилась без него или попытка сменилась — сиротой не
+                // оставляем. Чужой (новой попытки) Xray не трогаем.
+                if (ok && mine != null && XrayEngine.current() === mine) XrayEngine.kill(XrayEngine.detach())
+                return@thread
+            }
+            xrayState = if (ok) 1 else -1
+            if (ok) say("✅ Xray слушает SOCKS ${XrayEngine.port} (с паролем) — в гонке")
+            else say("⚠️ Xray в гонке не поднялся: ${XrayEngine.lastError} — канал проверяю через sing-box")
+        }
+    }
+
+    // Перевести селектор «proxy» на участника (clash_api PUT /proxies/proxy).
+    private fun selectProxy(member: String): Boolean = try {
+        val body = org.json.JSONObject().put("name", member).toString()
+            .toRequestBody("application/json".toMediaTypeOrNull())
+        http.newCall(com.zen.blaster.core.ClashApi.req("/proxies/proxy").put(body).build())
+            .execute().use { it.isSuccessful }
+    } catch (_: Throwable) { false }
+
+    private fun coreName(member: String) =
+        if (member == com.zen.blaster.core.ConfigBuilder.RACE_XRAY) "Xray" else "sing-box"
+
+    // Xray больше не нужен (трафик через sing-box): гасим, сторож и встряски
+    // его не поднимают. Процесс забираем здесь, гасим в фоне (ждёт до 2 с).
+    private fun parkXray() {
+        xrayParked = true
+        val p = XrayEngine.detach()
+        kotlin.concurrent.thread(name = "zen-xray-park", isDaemon = true) { XrayEngine.kill(p) }
+    }
+
+    // Победитель гонки: селектор на него, урок сети, Xray — в парк, если не он.
+    private fun crown(w: String, d: Int, other: String, otherMs: Int?) {
+        selectProxy(w)
+        raceWinner = w
+        val x = com.zen.blaster.core.ConfigBuilder.RACE_XRAY
+        val tail = when {
+            otherMs != null -> " (${coreName(other)} — $otherMs мс)"
+            other == x && xrayState == -1 -> " (Xray не поднялся)"
+            else -> ""
+        }
+        say("🏁 Гонку ядер взял ${coreName(w)}: $d мс$tail — трафик через него")
+        com.zen.blaster.core.Blackbox.note("🏁 гонка ядер: ${coreName(w)} $d мс$tail · " +
+            com.zen.blaster.core.NetInfo.line(this))
+        val p = com.zen.blaster.core.Prefs(this)
+        if (attemptHost.isNotEmpty() && attemptPort > 0)
+            p.rememberCoreWin(com.zen.blaster.core.NetInfo.carrierKey(this), "$attemptHost:$attemptPort",
+                if (w == x) "xray" else "box")
+        if (w != x) parkXray()
+        // Шейпер собирал форму под одно ядро, а трафик пошёл через другое —
+        // судить эту форму нечем: сеанс снимаем без награды.
+        val lv = com.zen.blaster.core.Shaper.restore(p)
+        if (lv != null && (lv.space.reroll || lv.space.hop) != (w == x)) {
+            com.zen.blaster.core.Shaper.drop(p)
+            say("🧬 Форма шейпера была под ${if (w == x) "sing-box" else "Xray"} — этот сеанс не сужу")
+        }
+        // Жалобы проигравшего ядра (сброс, отказ Reality) к победителю не относятся.
+        refusal = ""; refusedHits = 0
+    }
+
+    // Сама гонка: замеры через каждого участника внахлёст (по три с шагом в
+    // секунду, как raceDelay), Xray — как только слушает. Задержка
+    // победителя или -1, если не ответил никто.
+    private fun raceCores(gen: Int, order: List<String>): Int {
+        val x = com.zen.blaster.core.ConfigBuilder.RACE_XRAY
+        val b = com.zen.blaster.core.ConfigBuilder.RACE_BOX
+        val pref = order.first()
+        selectProxy(pref)                 // cache_file мог помнить прошлого
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        try {
+            val cs = java.util.concurrent.ExecutorCompletionService<Pair<String, Int>>(pool)
+            val t0 = System.currentTimeMillis()
+            val launched = hashMapOf(x to 0, b to 0)
+            val pending = hashMapOf(x to 0, b to 0)
+            val readyAt = hashMapOf(b to t0)
+            val got = hashMapOf<String, Int>()
+            var first = ""; var firstAt = 0L
+            // Xray, который за столько не открыл SOCKS, в гонке уже не участник.
+            val xrayWait = 15_000L * com.zen.blaster.core.NetInfo.patience(this).coerceAtMost(2)
+            var shown = ""
+            while (true) {
+                if (!alive(gen)) return -1
+                val now = System.currentTimeMillis()
+                if (x !in readyAt && xrayState == 1) readyAt[x] = now
+                val xOut = x !in readyAt && (xrayState == -1 || now - t0 > xrayWait)
+                for (m in order) {
+                    val r = readyAt[m] ?: continue
+                    val k = launched.getValue(m)
+                    if (k < 3 && now - r >= k * 1000L) {
+                        cs.submit(java.util.concurrent.Callable { m to probeDelay(m, anyProbe()) })
+                        launched[m] = k + 1; pending[m] = pending.getValue(m) + 1
+                    }
+                }
+                val st = "Гонка ядер · sing-box ${launched[b]}/3 · Xray " + when {
+                    xOut -> "—"; x !in readyAt -> "поднимается"; else -> "${launched[x]}/3" }
+                if (st != shown) { Stats.stage.value = st; shown = st }
+                fun spent(m: String) = if (m == x && xOut) true
+                    else launched.getValue(m) >= 3 && pending.getValue(m) == 0
+                if (first.isNotEmpty()) {
+                    val other = if (first == x) b else x
+                    if (first == pref || spent(pref) || now - firstAt >= 1500L) {
+                        crown(first, got.getValue(first), other, got[other]); return got.getValue(first)
+                    }
+                } else if (spent(x) && spent(b)) return -1
+                val f = cs.poll(150, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                val (m, d) = try { f.get() } catch (_: Throwable) { continue }
+                pending[m] = pending.getValue(m) - 1
+                if (d <= 0 || m in got) continue
+                got[m] = d
+                if (first.isEmpty()) { first = m; firstAt = System.currentTimeMillis() }
+                // Тот, кого ждали, ответил вслед за соперником в пределах форы — он.
+                else if (m == pref) { crown(pref, d, first, got[first]); return d }
+            }
+        } finally { pool.shutdownNow() }
+    }
+
+    // ГОРЯЧАЯ ПЕРЕСАДКА ЯДРА — TUN НЕ РВЁМ.
+    //
+    // Канал через победителя гонки замёрз, а сеть мимо туннеля жива. Второе
+    // ядро в той же сети могло остаться живым: ТСПУ режет поток по почерку,
+    // а почерк у Xray (нарезка, шейпер) и sing-box разный. Проверяем его и,
+    // если отвечает, переводим селектор — приложения переподключаются, TUN и
+    // защита остаются. Запаркованный Xray для этого поднимаем заново.
+    private fun swapCore(why: String): Boolean {
+        if (raceOrder == null || !running) return false
+        val x = com.zen.blaster.core.ConfigBuilder.RACE_XRAY
+        val b = com.zen.blaster.core.ConfigBuilder.RACE_BOX
+        val cur = raceWinner.ifEmpty { return false }
+        val other = if (cur == x) b else x
+        if (other == x) {
+            val xc = xrayConfig ?: return false
+            if (!XrayEngine.running) {
+                xrayParked = false
+                if (!XrayEngine.respawn(this, xc) { m -> sayCore(m) }) {
+                    xrayParked = true
+                    return false
+                }
+            }
+        }
+        val budget = (5000 * com.zen.blaster.core.NetInfo.patience(this))
+        val d = probeOnce(other, budget).let { if (it <= 0) probeOnce(other, budget) else it }
+        if (d <= 0) {
+            if (other == x) parkXray()
+            return false
+        }
+        // Текущий мог ожить за это время — тогда пересаживаться незачем.
+        if (probeOnce(cur, 2500) > 0) { if (other == x) parkXray(); return false }
+        selectProxy(other)
+        raceWinner = other
+        if (other == b) parkXray()
+        val p = com.zen.blaster.core.Prefs(this)
+        if (attemptHost.isNotEmpty() && attemptPort > 0)
+            p.rememberCoreWin(com.zen.blaster.core.NetInfo.carrierKey(this), "$attemptHost:$attemptPort",
+                if (other == x) "xray" else "box")
+        com.zen.blaster.core.Shaper.restore(p)?.let { com.zen.blaster.core.Shaper.drop(p) }
+        say("🔀 ${why.replaceFirstChar { it.uppercase() }}: через ${coreName(cur)} — тишина, а ${coreName(other)} " +
+            "отвечает за $d мс — перевёл трафик на него, TUN не рвал")
+        com.zen.blaster.core.Blackbox.note("🔀 горячая пересадка ${coreName(cur)} → ${coreName(other)} ($d мс): $why · " +
+            com.zen.blaster.core.NetInfo.line(this))
+        Stats.ping.value = d
+        return true
     }
 
     // ЗАМЕРЫ ВНАХЛЁСТ, А НЕ ПО ОЧЕРЕДИ.
@@ -2409,7 +2751,11 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // с настоящей сети: на Wi-Fi безлимит, на сотовой — лимит, как и было.
         if (Build.VERSION.SDK_INT >= 29) try { b.setMetered(false) } catch (_: Exception) {}
         b.setBlocking(false)
-        val pfd = b.establish() ?: throw IllegalStateException("establish() null — нет разрешения VPN?")
+        // establish() бывает null на миг — пока система ещё отпускает прошлый
+        // VPN (свой или чужой). INCY повторяет через секунду; один повтор и у нас,
+        // иначе это записывалось ноде в провал, хотя нода ни при чём.
+        val pfd = b.establish() ?: run { Thread.sleep(1000); b.establish() }
+            ?: throw IllegalStateException("establish() null — нет разрешения VPN?")
         // Настоящий туннель заменил глухой — защита больше не «висит».
         if (blackholeUp) {
             blackholeUp = false; blocked = false; Stats.blocked.value = false
