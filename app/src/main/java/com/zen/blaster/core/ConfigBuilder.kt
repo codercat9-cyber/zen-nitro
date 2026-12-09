@@ -53,6 +53,26 @@ object ConfigBuilder {
     val GOOGLE = listOf("google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
         "ggpht.com", "gvt1.com", "gvt2.com", "gvt3.com", "google", "googlevideo.com",
         "youtube.com", "ytimg.com", "youtu.be", "youtube-nocookie.com", "withgoogle.com")
+    // ИИ-ВЫХОД (4.0.1).
+    //
+    // 09.12.2026: «нейро»-ноды Триллера выходят через WARP (104.28.x) — Google
+    // видит их страной ретранслятора, то есть Россией, IPv6 у них нет; выход
+    // «Каскад Sweden_hy2» (45.15.129.198) 08.12 в базах переехал в Кипр/RU.
+    // Gemini на них молчит, хотя ChatGPT работает. В режиме AI_MODE имена
+    // нейросетей Google идут через ДРУГУЮ ноду человека — ту, чей IPv4 Google
+    // по замеру (Prefs.googleExit) видит разрешённой страной. Выходы ai-1/ai-2
+    // под селектором ai-exit кладутся в конфиг заранее (NodeConfig.aiExits),
+    // режим включает служба на лету, когда замер выхода текущей ноды — RU и
+    // IPv6 не спасает. Остальной трафик режим не трогает.
+    const val AI_MODE = "ai"
+    const val AI_EXIT = "ai-exit"
+    // Имена нод ai-1, ai-2 последней сборки — служба пишет их в журнал.
+    @Volatile var lastAiExits: List<String> = emptyList(); private set
+    val AI_GOOGLE = listOf("gemini.google.com", "gemini.google", "bard.google.com",
+        "aistudio.google.com", "makersuite.google.com", "generativelanguage.googleapis.com",
+        "alkalimakersuite-pa.clients6.google.com", "robinfrontend-pa.googleapis.com",
+        "aisandbox-pa.googleapis.com", "notebooklm.google.com", "notebooklm.google",
+        "labs.google", "ai.google.dev", "deepmind.google")
     // Замерные адреса Google — только IPv4 и только IPv6. Их режим не трогает
     // никогда: по ним служба и меряет, как Google видит каждый из адресов.
     val GOOGLE_PROBE = listOf("ipv4.google.com", "ipv6.google.com")
@@ -169,7 +189,9 @@ object ConfigBuilder {
         // ГОНКА ЯДЕР: ноду ведут оба ядра (viaXray обязан быть true), трафик —
         // через селектор «proxy», служба переключает его на того, кто ответил.
         race: Boolean = false,
-        xrayFirst: Boolean = true   // кого ждать первым (селектор до замера)
+        xrayFirst: Boolean = true,  // кого ждать первым (селектор до замера)
+        // ИИ-выход: ноды, которые Google пускает (см. AI_GOOGLE). Пусто — нет.
+        aiExits: List<Node> = emptyList()
     ): JSONObject {
         // Включённый IPv6 — это «можно и IPv6», а не «только IPv6». Здесь
         // стояло ipv6_only: DNS отдавал одни AAAA-записи, и каждый сайт без
@@ -216,6 +238,18 @@ object ConfigBuilder {
                 frontDomain = frontDomain, hyDown = hyDown, hyUp = hyUp,
                 slowLink = slowLink))
         }
+        // ИИ-выход: свои выходы ai-1/ai-2 и селектор над ними. Без режима
+        // AI_MODE в них не идёт ничего — и ядро к ним не дозванивается.
+        val ai = if (useVpn && !proxyMode) aiExits.take(2) else emptyList()
+        lastAiExits = ai.map { it.name }
+        ai.forEachIndexed { i, a ->
+            outbounds.put(buildOutbound(a, ds, chainViaDpi = false, armor = armor, fp = fp,
+                slowLink = slowLink).put("tag", "ai-${i + 1}"))
+        }
+        if (ai.isNotEmpty()) outbounds.put(JSONObject()
+            .put("type", "selector").put("tag", AI_EXIT)
+            .put("outbounds", JSONArray(ai.indices.map { "ai-${it + 1}" }))
+            .put("default", "ai-1").put("interrupt_exist_connections", true))
         if (dpiEnabled) {
             // SOCKS до локального ByeDPI.
             outbounds.put(JSONObject()
@@ -269,6 +303,12 @@ object ConfigBuilder {
         // Отказ сразу (RST / ICMP unreachable) — и они без паузы идут по IPv4.
         if (ds == "ipv4_only")
             rules.put(JSONObject().put("ip_version", 6).put("action", "reject"))
+        // ИИ-выход (режим AI_MODE): нейросети Google — через ноду, которую Google
+        // пускает. После отказа IPv6: выходы ai-* — по IPv4. QUIC на TCP-ноду не
+        // берём — он отобьётся ниже, и браузер тут же придёт по TCP.
+        if (ai.isNotEmpty()) rules.put(JSONObject().put("clash_mode", AI_MODE)
+            .put("domain_suffix", JSONArray(AI_GOOGLE)).put("outbound", AI_EXIT)
+            .also { if (blockQuic && ai.any { !it.quic() }) it.put("network", "tcp") })
         // Через туннель — раньше обхода РУ: человек сказал явно.
         if (useVpn) userRule(userProxy)?.let { rules.put(it.put("outbound", finalTag)) }
         userRule(userDirect)?.let { rules.put(it.put("outbound", "direct")) }

@@ -91,6 +91,11 @@ object ClashApi {
         n
     } catch (_: Throwable) { 0 }
 
+    // Закрыть одно соединение по id (Турбо: пинок немого).
+    fun close(id: String): Boolean = try {
+        http.newCall(req("/connections/$id").delete().build()).execute().use { it.isSuccessful }
+    } catch (_: Throwable) { false }
+
     // Как domain_suffix у sing-box: «google.com» — сам домен и всё под ним.
     fun matchesSuffix(host: String, suffixes: List<String>): Boolean =
         suffixes.any { s -> val t = s.trimStart('.'); host == t || host.endsWith(".$t") }

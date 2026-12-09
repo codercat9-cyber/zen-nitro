@@ -69,6 +69,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
@@ -510,7 +512,11 @@ class MainActivity : ComponentActivity() {
         // Служба сама ушла на другую ноду — показать это в списке и на главной.
         ZenVpnService.onNodeSwitch = { runOnUiThread { restoreSelection(); pingTick.intValue++ } }
         ZenVpnService.onState = { on -> runOnUiThread {
-            connState.intValue = if (on) 2 else 0
+            // Служба погасла из-за сбоя подъёма (Xray не принял конфиг, ядро
+            // упало на старте) посреди подключения — это провал попытки, а не
+            // «выключили»: держим «Подключение…», сторож сам пойдёт дальше.
+            connState.intValue = if (on) 2
+                else if (ZenVpnService.failStop && connState.intValue == 1) 1 else 0
             // ТУННЕЛЬ ПОДНЯЛСЯ — ЗНАЧИТ НОДА ЖИВАЯ, ЧЕМ БЫ ОНА НИ ОТВЕЧАЛА
             // НА ПРОБЫ. У глухих Hysteria2 это единственное доказательство
             // жизни: пинга у них не будет никогда (открыт один UDP-порт, и
@@ -1883,6 +1889,12 @@ class MainActivity : ComponentActivity() {
 
         val proxyMode = prefs.proxyMode
         if (proxyMode) Stats.mode.value = "Прокси 127.0.0.1:${Prefs.PROXY_PORT}"
+        // ИИ-выход: запасные ноды для Gemini — в конфиг заранее, включит служба
+        // по замеру (см. ConfigBuilder.AI_GOOGLE).
+        val aiExitNodes = if (vpnOn) com.zen.blaster.core.NodeConfig.aiExits(this, prefs, n) else emptyList()
+        if (aiExitNodes.isNotEmpty()) log("🤖 ИИ-выход наготове: " + aiExitNodes.joinToString(", ") { a ->
+            "«${a.name}» (Google видит ${prefs.googleExit(a.name)?.v4 ?: "?"})" } +
+            " — включу, если для Google выход «${n?.name}» окажется в России или другой стране без Gemini")
         val config = ConfigBuilder.build(
             n, prefs.geoRouting, prefs.ipv6, vpnOn, dpiOn, prefs.geoDir(), prefs.armor, viaXray,
             proxyMode, front,
@@ -1898,7 +1910,8 @@ class MainActivity : ComponentActivity() {
             localProxy = prefs.tunnelMode == "tun_proxy", localUser = prefs.localUser,
             localPass = if (prefs.localAuth) prefs.localPass else "",
             dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(), chainViaDpi = chainOn,
-            race = race, xrayFirst = raceXFirst
+            race = race, xrayFirst = raceXFirst,
+            aiExits = aiExitNodes
         ).toString()
         // Hysteria2 через Xray: заявленных скоростей Xray не берёт (у него свой
         // контроль перегрузки), отпечатка TLS у QUIC нет — и в журнале этого
@@ -1949,6 +1962,7 @@ class MainActivity : ComponentActivity() {
             val canFallback = !race && forceXray == null && pinned == 0 &&
                 XrayEngine.bothPossible(n) && XrayEngine.available(this)
             val gen = ++connectAttempt
+            ZenVpnService.failStop = false     // флаг прошлой попытки этой не касается
             // СКОЛЬКО ЖДАТЬ, ПРЕЖДЕ ЧЕМ РЕШИТЬ, ЧТО НЕ ВЫШЛО.
             //
             // Раньше стояло 18 секунд на всё подряд — и это убивало ровно те
@@ -1992,6 +2006,8 @@ class MainActivity : ComponentActivity() {
                 while (waited < waitMs && !doomed()) {
                     kotlinx.coroutines.delay(250)
                     if (gen != connectAttempt || connState.intValue == 2) break
+                    // Служба уже сдалась на этой попытке — ждать нечего.
+                    if (ZenVpnService.failStop && !ZenVpnService.running) break
                     if (vpnAsking && asking < 300_000L) { asking += 250; continue }
                     if (com.zen.blaster.core.Resolver.busy() && paused < 12_000L) paused += 250
                     else waited += 250
@@ -2466,11 +2482,11 @@ class MainActivity : ComponentActivity() {
                 // «Доступно обновление ядер» — на главной, ведёт в Настройки.
                 val offer = coreOffer.value
                 if (tab == 0 && offer.isNotEmpty())
-                    Text("🧩 Доступно обновление ядер: $offer — в Настройках, раздел «Ядра»",
+                    Text("🧩 Доступно обновление ядер: $offer — нажмите, чтобы поставить",
                         color = ZenCyan, fontSize = 13.sp,
                         modifier = Modifier.fillMaxWidth()
                             .background(ZenCyan.copy(alpha = 0.10f))
-                            .clickable { tab = 1 }
+                            .clickable { cardOpen[CORES_CARD] = true; jumpToCores.value = true; tab = 1 }
                             .padding(horizontal = 20.dp, vertical = 10.dp))
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (tab) { 0 -> HomeTab(); 1 -> SettingsTab(); 2 -> LogsTab() }
@@ -4189,6 +4205,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SettingsTab() {
         val scroll = rememberScrollState()
+        // Пришли с надписи «Доступно обновление ядер» — сразу к раскрытой
+        // карточке «Ядра» (она в самом низу; 09.12.2026 человек её искал).
+        LaunchedEffect(jumpToCores.value) {
+            if (!jumpToCores.value) return@LaunchedEffect
+            kotlinx.coroutines.delay(300)   // вкладка разложилась, карточка раскрылась
+            scroll.animateScrollTo(coresTop.coerceIn(0, scroll.maxValue))
+            jumpToCores.value = false
+        }
         Column(Modifier.fillMaxSize().padding(20.dp).verticalScroll(scroll)) {
             Text("НАСТРОЙКИ", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
@@ -5139,7 +5163,9 @@ class MainActivity : ComponentActivity() {
             )
 
             }
-            SetCard(Icons.Outlined.Memory, "Ядра", "Xray, Amnezia, sing-box — версии и обновления") { CoresSection() }
+            Box(Modifier.onGloballyPositioned { coresTop = it.positionInParent().y.toInt() }) {
+                SetCard(Icons.Outlined.Memory, CORES_CARD, "Xray, Amnezia, sing-box — версии и обновления") { CoresSection() }
+            }
 
             Text("ℹ️ Обход DPI: в режиме VPN его дают сами протоколы (Reality, Hysteria2+Salamander, Gecko), " +
                 "без VPN — DPI-щит Zen на SPARK (Режим работы → DPI-щит). Рут не нужен.", color = ZenGray, fontSize = 11.sp)
@@ -5154,6 +5180,9 @@ class MainActivity : ComponentActivity() {
     //  Ставит ядро по-прежнему сам человек: надпись ведёт в Настройки.
     //  Выкладка на сервер — только после проверки на телефоне (cores-bot.sh).
     private val coreOffer = mutableStateOf("")
+    private val CORES_CARD = "Ядра"
+    private val jumpToCores = mutableStateOf(false)
+    private var coresTop = 0
 
     // Версия ВСТРОЕННОГО Xray — спрашиваем сам бинарник из APK.
     private fun builtinXrayVersion(): String = com.zen.blaster.core.CoreAuto.builtinXray(this)
@@ -5216,26 +5245,36 @@ class MainActivity : ComponentActivity() {
                 "sing-box: ${io.nekohasekai.libbox.Libbox.version()} — только с новой версией Zen",
                 color = ZenGray, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
-        Button(
-            onClick = {
-                if (busy) return@Button
-                busy = true; status = "Проверяю…"
-                lifecycleScope.launch {
-                    val cat = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        cm.fetch(ctx) { m -> runOnUiThread { log(m) } }
-                    }
-                    busy = false
-                    catalog = cat
-                    if (cat == null) { status = "Источники модулей не ответили или подпись не сошлась"; offers = emptyList(); return@launch }
-                    // Предлагаем то, что новее стоящего сейчас (модуля или встроенного).
-                    offers = coreOffers(cat, builtinXray)
-                    prefs.lastCoreCheck = System.currentTimeMillis()
-                    prefs.coreOffer = offerText(offers); coreOffer.value = prefs.coreOffer
-                    status = if (offers.isEmpty()) "Новее того, что стоит, ничего нет (${cat.modules.size} модулей под ${cm.abi()})"
-                             else "Есть обновления: ${offers.size}"
-                    log("🧩 Модули ядер: $status")
+        fun check() {
+            if (busy) return
+            busy = true; status = "Проверяю…"
+            lifecycleScope.launch {
+                val cat = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    cm.fetch(ctx) { m -> runOnUiThread { log(m) } }
                 }
-            },
+                // Встроенный Xray ещё спрашивается — сравнивать не с чем.
+                var w = 0
+                while (builtinXray == "…" && w++ < 50) kotlinx.coroutines.delay(100)
+                busy = false
+                catalog = cat
+                if (cat == null) { status = "Источники модулей не ответили или подпись не сошлась"; offers = emptyList(); return@launch }
+                // Предлагаем то, что новее стоящего сейчас (модуля или встроенного).
+                offers = coreOffers(cat, builtinXray)
+                prefs.lastCoreCheck = System.currentTimeMillis()
+                prefs.coreOffer = offerText(offers); coreOffer.value = prefs.coreOffer
+                status = if (offers.isEmpty()) "Новее того, что стоит, ничего нет (${cat.modules.size} модулей под ${cm.abi()})"
+                         else "Есть обновления: ${offers.size}"
+                log("🧩 Модули ядер: $status")
+            }
+        }
+        // На главной горит «Доступно обновление ядер» — значит, проверять
+        // человеку нечего: проверяем сами, кнопки «Поставить» видны сразу
+        // (09.12.2026: надпись есть, а как обновить — непонятно).
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            if (coreOffer.value.isNotEmpty() && catalog == null) check()
+        }
+        Button(
+            onClick = { check() },
             colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
         ) { Text(if (busy) "…" else "ПРОВЕРИТЬ ОБНОВЛЕНИЯ ЯДЕР", color = Color.White, fontSize = 13.sp) }
@@ -5570,6 +5609,33 @@ class MainActivity : ComponentActivity() {
             "IPv4 в Россию, хотя Cloudflare видит Европу. IPv6 того же сервера он часто видит честно. " +
             "Что Google думает о выходе, журнал пишет строкой 🔎.",
             color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp, bottom = 4.dp))
+        ToggleRow("🤖 ИИ-выход — Gemini и AI Studio через другую вашу ноду, которую Google пускает, если " +
+            "выход текущей для Google — Россия (или другая запретная страна) и IPv6 не спасает. " +
+            "Остальной трафик остаётся на выбранной ноде. Включается на лету, без переподключения",
+            prefs.aiExitAuto) { prefs.aiExitAuto = it }
+        ToggleRow("🦵 Турбо при плохой сети — соединение, которое за 6 с не получило ни байта ответа, " +
+            "Zen закрывает сам (приложение тут же открывает новое, мимо заглохшего потока), а модем " +
+            "на сотовой сети держит бодрым, пока горит экран: первый тап после паузы не ждёт его " +
+            "пробуждения. Итог — строкой 🦵 в журнале",
+            prefs.turbo) { prefs.turbo = it }
+        // HyperOS/MIUI без «Автозапуска» не будит Zen даже системным «приложение
+        // обновлено» (09.12.2026: «process is not permitted to auto start») —
+        // туннель после обновления не возвращался сам (vpn.UpdateResume).
+        if (android.os.Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")) {
+            Text("📲 Xiaomi: включите Zen «Автозапуск» — без него система не даёт Zen подняться " +
+                "самому (после обновления туннель ждал бы, пока вы откроете приложение). Нажмите здесь",
+                color = ZenCyan, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp).clickable {
+                    runCatching {
+                        startActivity(Intent().setComponent(android.content.ComponentName(
+                            "com.miui.securitycenter",
+                            "com.miui.permcenter.autostart.AutoStartManagementActivity")))
+                    }.onFailure {
+                        runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:$packageName"))) }
+                    }
+                })
+        }
         ToggleRow("⚡ Быстрый DNS (Fake-IP) — новому сайту адрес сразу, имя разрешает сервер. Включать, если " +
             "DNS через туннель медленный (журнал: «DNS через туннель: N мс» больше 150); у быстрых — выигрыша нет",
             prefs.fakeIp) { prefs.fakeIp = it }

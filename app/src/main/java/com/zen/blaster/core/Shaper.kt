@@ -55,6 +55,18 @@ import kotlin.math.sqrt
 // ============================================================================
 object Shaper {
 
+    // Нижняя граница смены UDP-потока Hysteria2: и Xray (finalmask/udphop:
+    // «interval must be at least 5»), и sing-box (hysteria/hop.go: «hop interval
+    // must be at least 5 seconds») меньше 5 с не принимают — у Xray не грузится
+    // весь конфиг, у sing-box не звонит ни одно соединение.
+    const val HOP_MIN = 5
+
+    // Интервал для udphop — с полом и на случай форм, сохранённых до 4.0.1.
+    fun hopRange(s: Shape): String {
+        val lo = max(HOP_MIN, s.hLo)
+        return "$lo-${max(lo, s.hHi)}"
+    }
+
     // ---------------------------------------------------------------- форма
     data class Shape(
         val fp: String,          // light | ios | user (человек сам выбрал chrome/firefox — не трогаем)
@@ -180,7 +192,10 @@ object Shaper {
             if (sp.mux && r.nextDouble() < 0.2) { s = s.copy(mux = !s.mux); changed = true }
             if (sp.xmux && r.nextDouble() < 0.35) { s = s.copy(xmux = r.nextInt(4)); changed = true }
             if (sp.hop && r.nextDouble() < 0.7) {
-                val lo = lnRange(s.hLo, r, 0.5, 3, 90)
+                // Не меньше 5 с: Xray отвергает udphop с интервалом < 5 («interval must
+                // be at least 5»), и весь конфиг не грузится. 09.12.2026 шейпер выбрал
+                // 3–6 с — и Hysteria2 через Xray не встала до вечера ни разу.
+                val lo = lnRange(s.hLo, r, 0.5, HOP_MIN, 90)
                 val span = lnRange(s.hHi - s.hLo + 1, r, 0.5, 1, 60) - 1
                 s = s.copy(hLo = lo, hHi = lo + span); changed = true
             }
@@ -434,7 +449,7 @@ object Shaper {
         }
         if (sp.hop) st.optJSONObject("finalmask")?.optJSONArray("udp")?.let { u ->
             for (i in 0 until u.length()) u.optJSONObject(i)?.takeIf { it.optString("type") == "udphop" }
-                ?.optJSONObject("settings")?.put("interval", "${s.hLo}-${s.hHi}")
+                ?.optJSONObject("settings")?.put("interval", hopRange(s))
         }
     }
 

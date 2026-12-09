@@ -71,6 +71,14 @@ class ZenVpnService : VpnService(), PlatformInterface {
 
         var onLog: ((String) -> Unit)? = null
         var onState: ((Boolean) -> Unit)? = null
+        // ОСТАНОВКА ИЗ-ЗА СБОЯ ПОДЪЁМА, А НЕ РУКОЙ (4.0.1).
+        //
+        // 09.12.2026 12:44, Tele2: Xray не принял конфиг (код 23), служба
+        // погасила себя — а приложение прочло это как «человек выключил»:
+        // состояние 0, каскад нод встал, туннеля не было 10 минут, пока
+        // человек сам не нажал плитку. Флаг говорит приложению: это провал
+        // попытки — сторожу подключения идти дальше, а не замолкать.
+        @Volatile var failStop: Boolean = false
         // Сервер отказал ядру sing-box в рукопожатии Reality — подъёму наверху
         // нет смысла ждать таймаута, второе ядро можно пробовать сразу.
         @Volatile var onCoreReject: ((String) -> Unit)? = null
@@ -148,6 +156,9 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // погашен, и поднимать его заново (сторож, встряска, шейпер) незачем.
     @Volatile private var raceOrder: List<String>? = null
     @Volatile private var xrayState = 0
+    // Когда Xray умирал под туннелем (не больше трёх последних) и сдался ли сторож.
+    private val xrayDeaths = ArrayDeque<Long>()
+    @Volatile private var xrayGaveUp = false
     @Volatile private var xrayParked = false
     private val http =okhttp3.OkHttpClient.Builder()
         .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
@@ -361,7 +372,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         com.zen.blaster.core.Blackbox.init(this)
         com.zen.blaster.core.Prefs(this).applyTuning()
-        if (intent?.action == ACTION_STOP) { stopVpn(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_STOP) { failStop = false; stopVpn(); return START_NOT_STICKY }
         if (intent?.getStringExtra(EXTRA_CONFIG) == null) kotlin.concurrent.thread(name = "zen-exitlog", isDaemon = true) {
             com.zen.blaster.core.ExitLog.record(this)       // подъём без приложения — записать некому, кроме нас
         }
@@ -475,6 +486,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         refusedHits = 0
         held = false
         channelProven = false
+        failStop = false
         starting.set(true)
         // Поколение поднимаем ПЕРВЫМ делом: с этой секунды любой поток прошлого
         // подъёма видит, что он больше не нужен, и не лезет ни в уведомление,
@@ -546,6 +558,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         raceWinner = ""
         xrayParked = false
         xrayState = 0
+        xrayDeaths.clear()
+        xrayGaveUp = false
         com.zen.blaster.core.CoreTrail.reset()
         lineTarget(config, xrayConfig).let { attemptHost = it?.host.orEmpty(); attemptPort = it?.port ?: -1 }
         raceOrder = if (xrayConfig != null) raceMembers(config) else null
@@ -589,6 +603,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     com.zen.blaster.core.Blackbox.outcome(false,
                         "ядро Xray не поднялось: ${XrayEngine.lastError.take(160)}")
                     Stats.stage.value = ""
+                    failStop = true
                     stopVpn()
                     return
                 }
@@ -611,6 +626,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // ядро 1.11 (плитка, always-on), а 1.14 старый вид не примет.
             val cfg = freshCacheFile(com.zen.blaster.core.ClashApi.retarget(retune(cloudflareSafe(
                 lightHello(preresolve(com.zen.blaster.core.SingBoxCompat.upgrade(config)))))))
+            // ИИ-выходы этого подъёма (ConfigBuilder.AI_EXIT): есть в конфиге — имена
+            // из последней сборки; нет (старый конфиг плитки) — режим ai не включаем.
+            aiNames = if (cfg.contains("\"tag\":\"${com.zen.blaster.core.ConfigBuilder.AI_EXIT}\""))
+                com.zen.blaster.core.ConfigBuilder.lastAiExits else emptyList()
+            turboOn = com.zen.blaster.core.Prefs(this).turbo
+            com.zen.blaster.core.RadioKeeper.turbo = turboOn
+            aiVia = ""
             // Сосед по порту — это прошлое ядро, которое ещё закрывается в фоне
             // (см. closeBox). Это нормально и ничему не мешает, а строка в
             // журнале 190 раз за день читалась как «ядро не отпускает порт».
@@ -755,10 +777,12 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     "Выберите «Авто» в ядре или другую ноду")
                 com.zen.blaster.core.Blackbox.note("⛔ конфиг отвергнут ядром дважды за 30 с — круг остановлен: $m")
                 Stats.stage.value = "Ядро не принимает конфиг"
+                failStop = true
                 stopVpn()
                 return
             }
             if (everUp) { reconnect(); return }
+            failStop = true
             stopVpn()
         }
     }
@@ -827,6 +851,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         for (i in 0 until outs.length()) {
             val o = outs.optJSONObject(i) ?: continue
             // При гонке ядер свой выход sing-box — «proxy-sb», а «proxy» — селектор без адреса.
+            // ИИ-выходы ai-1/ai-2 не трогаем: их адрес ядро спросит само (domain_resolver),
+            // когда понадобятся, — лишний DoH на подъёме стоил бы секунд на плохой сети.
             if (o.optString("tag") !in setOf("proxy", com.zen.blaster.core.ConfigBuilder.RACE_BOX)) continue
             val server = o.optString("server")
             if (server.isEmpty() || com.zen.blaster.core.Resolver.isIpLiteral(server)) continue
@@ -983,7 +1009,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         com.zen.blaster.core.Bypass.protectorUdp = null
         stopVpn(); super.onDestroy()
     }
-    override fun onRevoke() { stopVpn(); super.onRevoke() }
+    override fun onRevoke() { failStop = false; stopVpn(); super.onRevoke() }
 
     // ------------------------------------------------- маскировка проверок
     //
@@ -1128,9 +1154,40 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 // sing-box живы, им нужен только он.
                 xrayConfig?.let { xc ->
                     if (running && !xrayParked && !XrayEngine.running && !XrayEngine.respawning) {
-                        say("♻️ Процесс Xray завершился — поднимаю его заново, туннель не трогаю")
-                        com.zen.blaster.core.Blackbox.note("♻️ Xray умер под туннелем — перезапуск на порту ${XrayEngine.port}")
-                        XrayEngine.respawn(this, xc) { m -> sayCore(m) }
+                        if (raceOrder != null && xrayState != 0) {
+                            // ГОНКА ЯДЕР: у sing-box свой выход на эту ноду (proxy-sb).
+                            // 09.12.2026, Tele2: гонка кончилась без победителя (сети
+                            // не было), селектор остался на Xray, а Xray падал на
+                            // конфиге — сторож поднимал его 18 раз подряд, и всё это
+                            // время трафик стучался в пустой порт. Теперь мёртвый
+                            // Xray сразу уступает sing-box; вернуть Xray, если
+                            // sing-box здесь не возит, — дело swapCore.
+                            val b = com.zen.blaster.core.ConfigBuilder.RACE_BOX
+                            if (raceWinner != b) {
+                                selectProxy(b)
+                                raceWinner = b
+                                say("🔀 Xray не работает${XrayEngine.lastError.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""}" +
+                                    " — трафик перевёл на sing-box, TUN не рвал")
+                                com.zen.blaster.core.Blackbox.note("🔀 Xray умер под туннелем — трафик на sing-box той же ноды")
+                            }
+                            parkXray()
+                        } else if (xrayDeaths.size >= 3 &&
+                                   android.os.SystemClock.elapsedRealtime() - xrayDeaths.first() < 60_000) {
+                            // Три смерти за минуту — Xray с этим конфигом не живёт
+                            // (битый конфиг, код 23). Перезапуск по кругу только
+                            // жжёт батарею; дальше — обычный путь сторожа.
+                            if (!xrayGaveUp) {
+                                xrayGaveUp = true
+                                say("❌ Xray падает сразу после запуска (${XrayEngine.lastError}) — перестаю его поднимать")
+                                com.zen.blaster.core.Blackbox.note("❌ Xray с этим конфигом не живёт: ${XrayEngine.lastError}")
+                            }
+                        } else {
+                            xrayDeaths.addLast(android.os.SystemClock.elapsedRealtime())
+                            while (xrayDeaths.size > 3) xrayDeaths.removeFirst()
+                            say("♻️ Процесс Xray завершился — поднимаю его заново, туннель не трогаю")
+                            com.zen.blaster.core.Blackbox.note("♻️ Xray умер под туннелем — перезапуск на порту ${XrayEngine.port}")
+                            XrayEngine.respawn(this, xc) { m -> sayCore(m) }
+                        }
                     }
                 }
                 // ЛУЧШИЙ ИЗ ДВУХ.
@@ -1146,6 +1203,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 if (Stats.ping.value <= 0) Stats.ping.value = probeOnce(proxyTag, budget)
                 Stats.feedPing(Stats.ping.value)
 
+                if (Stats.ping.value > 0) probeOkAt = android.os.SystemClock.elapsedRealtime()
                 if (Stats.ping.value > 0) {
                     // Один промах, тут же закрытый вторым замером, — не событие.
                     // За 14.10.2026 журнал набрал 57 «восстановился» и 45 «не
@@ -1484,6 +1542,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         if (txSnap < 0) { txSnap = 0; rxSnap = 0; txGrewAt = now; rxGrewAt = now; return }
         if (txUp) txGrewAt = now
         if (rxUp) rxGrewAt = now
+        if (turboOn) kickMute(arr, tag, now, cur, ids)
         val rxIdle = now - rxGrewAt
         // 22.11: и по соединениям тревога всё равно звенела 5 раз за 25 мин на живом
         // Wi-Fi — фоновые приложения шлют пинги без ответа по 15–20 с, это норма
@@ -1493,6 +1552,81 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 now - lastFlowDump > 180_000L) {
             lastFlowDump = now
             flowDump(o, tag, "отдаём, а в ответ ни байта ${rxIdle / 1000} с")
+        }
+    }
+
+    // ТУРБО: ПИНОК НЕМЫХ СОЕДИНЕНИЙ (4.0.1).
+    //
+    // 09.12.2026, Tele2: в разборах «канал молчит» раз за разом часть
+    // соединений немая — приложение отдало приветствие (517 Б), а в ответ ни
+    // байта, хотя соседние через ту же ноду качают (googlevideo 304 КБ).
+    // ТСПУ глушит отдельный поток, или пакеты его рукопожатия потерялись на
+    // радио. Приложение ждёт свой таймаут — 10–30 с — и только потом
+    // повторяет. Турбо не ждёт: TCP через прокси без единого байта ответа
+    // дольше 6 с (на Wi-Fi — 4 с), когда канал в целом жив (за 10 с хоть
+    // кто-то получил байты), закрываем — приложение сразу открывает новое, с
+    // новыми портами, то есть новым потоком для ТСПУ. Не чаще трёх пинков на
+    // хост за 2 мин — по кругу не пинаем. Раз в минуту — итог в журнал: сколько
+    // пнули и сколько хостов после пинка ожило (новое соединение получило байты).
+    @Volatile private var turboOn = false
+    // Последний удачный замер канала через ядро (elapsedRealtime): канал жив,
+    // даже если телефон простаивает и байты ни к кому не текут.
+    @Volatile private var probeOkAt = 0L
+    private val KICK_PORTS = setOf("443", "8443", "853", "993", "995", "465", "5228", "5223")
+    private val kickedIds = HashMap<String, Long>()
+    private val kickTimes = HashMap<String, ArrayDeque<Long>>()
+    private val kickWait = HashMap<String, Long>()      // хост → когда пнули (ждём, оживёт ли)
+    private val kickHostsNow = LinkedHashSet<String>()
+    private var kickN = 0; private var kickRevived = 0; private var kickDead = 0
+    private var kickSaidAt = 0L
+    private var kickMobile = true; private var kickMobileAt = 0L
+
+    private fun kickMute(arr: org.json.JSONArray, tag: String, now: Long,
+                         cur: Map<String, Pair<Long, Long>>, ids: Set<String>) {
+        kickedIds.keys.retainAll(ids)
+        if (now - kickMobileAt > 10_000L) {
+            kickMobile = try { com.zen.blaster.core.NetInfo.snapshot(this).mobile } catch (_: Throwable) { true }
+            kickMobileAt = now
+        }
+        val limit = if (kickMobile) 6_000L else 4_000L
+        // Канал в целом жив: кто-то получил байты за 10 с или замер прошёл за 30 с.
+        // На простаивающем телефоне (09.12, проверка nc) байты не текут ни к кому —
+        // и одно немое соединение без замера так и висело бы.
+        val alive = now - rxGrewAt <= 10_000L || now - probeOkAt <= 30_000L
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            if (!viaProxy(c, tag)) continue
+            val md = c.optJSONObject("metadata") ?: continue
+            if (!md.optString("network").equals("tcp", true)) continue
+            // Только TLS-порты: там ответ «ни байта» значит, что приветствие
+            // без ответа. Простой HTTP на 80 сервер может думать дольше.
+            if (md.optString("destinationPort") !in KICK_PORTS) continue
+            val id = c.optString("id")
+            val (up, dn) = cur[id] ?: continue
+            val host = md.optString("host").ifEmpty { md.optString("destinationIP") }
+            if (host.isEmpty()) continue
+            if (dn > 0) { if (kickWait.remove(host) != null) kickRevived++; continue }
+            if (up <= 0 || !alive || id in kickedIds) continue
+            if (now - (seenAt[id] ?: now) < limit) continue
+            val q = kickTimes.getOrPut(host) { ArrayDeque() }
+            while (q.isNotEmpty() && now - q.first() > 120_000L) q.removeFirst()
+            if (q.size >= 3) continue
+            if (com.zen.blaster.core.ClashApi.close(id)) {
+                q.addLast(now); kickedIds[id] = now; kickN++
+                kickHostsNow += host; kickWait[host] = now
+            }
+        }
+        // Не ожил за 30 с — считаем, что пинок не помог.
+        kickWait.entries.removeIf { (_, t) -> (now - t > 30_000L).also { if (it) kickDead++ } }
+        kickTimes.entries.removeIf { (_, q) -> q.isEmpty() || now - q.last() > 120_000L }
+        if (kickN > 0 && now - kickSaidAt > 60_000L) {
+            kickSaidAt = now
+            val hosts = kickHostsNow.take(4).joinToString(", ") + if (kickHostsNow.size > 4) " и ещё ${kickHostsNow.size - 4}" else ""
+            com.zen.blaster.core.Blackbox.note("🦵 Турбо: пнул немых соединений $kickN ($hosts) — " +
+                "ожило после пинка $kickRevived, не ожило $kickDead · " + com.zen.blaster.core.NetInfo.line(this))
+            say("🦵 Турбо: $kickN немых соединений закрыл досрочно — приложения переоткрыли их сразу" +
+                (if (kickRevived > 0) ", ожило $kickRevived" else ""))
+            kickN = 0; kickRevived = 0; kickDead = 0; kickHostsNow.clear()
         }
     }
 
@@ -2332,45 +2466,99 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 val a = com.zen.blaster.core.LocalProbe.ai()
                 if (!alive(gen) || !running) return@thread
                 if (a.openai != null || a.anthropic != null) {
-                    prefs.rememberAiAccess(name, a.line(), a.good)
-                    say("🤖 Нейросети: ${a.line()}")
-                    com.zen.blaster.core.Blackbox.note("🤖 нейросети через «$name»: ${a.line()}")
+                    // Gemini в режиме ИИ-выхода меряется через ДРУГУЮ ноду — так и пишем.
+                    val line = a.line() + (if (aiOn && aiVia.isNotEmpty()) " · Gemini — через «$aiVia»" else "")
+                    prefs.rememberAiAccess(name, line, a.good)
+                    say("🤖 Нейросети: $line")
+                    com.zen.blaster.core.Blackbox.note("🤖 нейросети через «$name»: $line")
                 }
             }
         }
     }
 
     // GOOGLE ЧЕРЕЗ IPv6 ВЫХОДА (3.9.9) — зачем, см. ConfigBuilder.GOOGLE.
+    // ИИ-ВЫХОД (4.0.1) — зачем, см. ConfigBuilder.AI_GOOGLE.
     //
     // После подъёма: режим по памяти о ноде — сразу; затем (если замер
     // старше 30 мин) спрашиваем Google, какой он видит выход по IPv4 и по
-    // IPv6, и переключаем режим ядра на лету. Включили — соединения к Google
-    // закрываем: Gemini и YouTube переоткроют их уже по IPv6.
+    // IPv6, и переключаем режим ядра на лету. Режимов три: Rule (как есть),
+    // google6 (Google — по IPv6 выхода), ai (Gemini — через другую ноду,
+    // которую Google пускает). Сменили — соединения к Google закрываем:
+    // приложения переоткроют их уже по новому пути.
     @Volatile private var google6On = false
+    @Volatile private var aiOn = false
+    @Volatile private var aiVia = ""          // через какую ноду идёт Gemini (имя)
+    @Volatile private var aiNames: List<String> = emptyList()   // ai-1, ai-2 этого подъёма
 
-    private fun setGoogleMode(on: Boolean): Boolean {
-        val ok = com.zen.blaster.core.ClashApi.setMode(
-            if (on) com.zen.blaster.core.ConfigBuilder.GOOGLE6_MODE
-            else com.zen.blaster.core.ConfigBuilder.RULE_MODE)
-        if (ok) google6On = on
+    private fun setCoreMode(mode: String): Boolean {
+        val ok = com.zen.blaster.core.ClashApi.setMode(mode)
+        if (ok) {
+            google6On = mode == com.zen.blaster.core.ConfigBuilder.GOOGLE6_MODE
+            aiOn = mode == com.zen.blaster.core.ConfigBuilder.AI_MODE
+        }
         return ok
     }
 
-    private fun googleModeFromMemory(): Boolean {
+    private fun currentMode(): String = when {
+        google6On -> com.zen.blaster.core.ConfigBuilder.GOOGLE6_MODE
+        aiOn -> com.zen.blaster.core.ConfigBuilder.AI_MODE
+        else -> com.zen.blaster.core.ConfigBuilder.RULE_MODE
+    }
+
+    // Выбрать в группе селектора участника (ClashApi PUT /proxies/<группа>).
+    private fun selectIn(group: String, member: String): Boolean = try {
+        val body = org.json.JSONObject().put("name", member).toString()
+            .toRequestBody("application/json".toMediaTypeOrNull())
+        http.newCall(com.zen.blaster.core.ClashApi.req("/proxies/$group").put(body).build())
+            .execute().use { it.isSuccessful }
+    } catch (_: Throwable) { false }
+
+    // Живой ИИ-выход: первый из ai-1/ai-2, через который отвечает Google.
+    // Сеть могла не пустить запасную ноду (UDP режут — Hysteria2 молчит).
+    private fun pickAi(): Boolean {
+        for ((i, nm) in aiNames.withIndex()) {
+            val tag = "ai-${i + 1}"
+            val d = probeDelay(tag, "https://www.gstatic.com/generate_204")
+            if (d > 0 && selectIn(com.zen.blaster.core.ConfigBuilder.AI_EXIT, tag)) {
+                aiVia = nm
+                com.zen.blaster.core.Blackbox.note("🤖 ИИ-выход «$nm» отвечает за $d мс")
+                return true
+            }
+            com.zen.blaster.core.Blackbox.note("🤖 ИИ-выход «$nm» не ответил")
+        }
+        aiVia = ""
+        return false
+    }
+
+    // Нужен ли ИИ-выход: IPv4 выхода Google видит запретной страной, а IPv6
+    // не спасает (или выключен).
+    private fun aiWanted(p: com.zen.blaster.core.Prefs, v4: String?, v6: String?): Boolean =
+        p.aiExitAuto && aiNames.isNotEmpty() && !v4.isNullOrEmpty() &&
+            v4 in com.zen.blaster.core.LocalProbe.GOOGLE_BLOCKED &&
+            !(p.googleV6Auto && com.zen.blaster.core.LocalProbe.wantGoogle6(v4, v6))
+
+    private fun googleModeFromMemory(): String {
         val p = com.zen.blaster.core.Prefs(this)
         val name = Stats.server.value
         val g = p.googleExit(name)
-        val on = p.googleV6Auto && g != null &&
+        val six = p.googleV6Auto && g != null &&
             com.zen.blaster.core.LocalProbe.wantGoogle6(g.v4, g.v6)
+        val first = if (six) com.zen.blaster.core.ConfigBuilder.GOOGLE6_MODE
+            else com.zen.blaster.core.ConfigBuilder.RULE_MODE
         // Ядро встаёт — управляющий порт отвечает не в ту же миллисекунду.
-        for (i in 0 until 5) { if (setGoogleMode(on)) break; Thread.sleep(200) }
-        if (on && g != null) com.zen.blaster.core.Blackbox.note(
+        for (i in 0 until 5) { if (setCoreMode(first)) break; Thread.sleep(200) }
+        if (six && g != null) com.zen.blaster.core.Blackbox.note(
             "🔁 Google через IPv6 выхода «$name» (замер: IPv4 — ${g.v4.ifEmpty { "?" }}, IPv6 — ${g.v6})")
-        return on
+        if (g != null && aiWanted(p, g.v4, g.v6.ifEmpty { null }) && pickAi() &&
+                setCoreMode(com.zen.blaster.core.ConfigBuilder.AI_MODE)) {
+            say("🤖 Gemini и AI Studio — через «$aiVia»: для Google выход «$name» — ${g.v4} (по памяти)")
+            com.zen.blaster.core.Blackbox.note("🤖 ИИ-выход по памяти: Gemini через «$aiVia», выход «$name» для Google — ${g.v4}")
+        }
+        return currentMode()
     }
 
     // true — режим на лету переключили (вердикт по Gemini устарел).
-    private fun googleSix(gen: Int, known: Boolean): Boolean {
+    private fun googleSix(gen: Int, known: String): Boolean {
         val p = com.zen.blaster.core.Prefs(this)
         val name = Stats.server.value
         if (name.isEmpty()) return false
@@ -2382,34 +2570,59 @@ class ZenVpnService : VpnService(), PlatformInterface {
         var switched = false
         p.rememberGoogleExit(name, g.v4, g.v6)
         val fits = com.zen.blaster.core.LocalProbe.wantGoogle6(g.v4, g.v6)
-        val want = p.googleV6Auto && fits
+        val six = p.googleV6Auto && fits
         val v4s = g.v4 ?: "не ответил"
         val v6s = g.v6 ?: "нет IPv6"
         com.zen.blaster.core.Blackbox.note("🔎 Google видит выход «$name»: IPv4 — $v4s, IPv6 — $v6s")
-        if (want != known || want != google6On) {
-            if (setGoogleMode(want)) {
+        val wantAi = !six && aiWanted(p, g.v4, g.v6)
+        val want = when {
+            six -> com.zen.blaster.core.ConfigBuilder.GOOGLE6_MODE
+            wantAi && (aiOn || pickAi()) -> com.zen.blaster.core.ConfigBuilder.AI_MODE
+            else -> com.zen.blaster.core.ConfigBuilder.RULE_MODE
+        }
+        if (!alive(gen) || !running) return false
+        if (want != known || want != currentMode()) {
+            val was = currentMode()
+            if (setCoreMode(want)) {
                 switched = want != known
-                val closed = com.zen.blaster.core.ClashApi.closeMatching(com.zen.blaster.core.ConfigBuilder.GOOGLE)
+                val closed = com.zen.blaster.core.ClashApi.closeMatching(
+                    com.zen.blaster.core.ConfigBuilder.GOOGLE + com.zen.blaster.core.ConfigBuilder.AI_GOOGLE)
                 val tail = if (closed > 0) " (переоткрыл $closed соед.)" else ""
-                if (want) {
-                    say("🔁 Для Google IPv4 выхода — $v4s, а IPv6 — ${g.v6}: Google, YouTube и Gemini " +
-                        "пускаю через IPv6$tail")
-                    com.zen.blaster.core.Blackbox.note("🔁 Google через IPv6 выхода «$name»: IPv4 — $v4s, " +
-                        "IPv6 — ${g.v6}$tail")
-                } else {
-                    say("↩️ Google снова через IPv4 выхода ($v4s)$tail")
-                    com.zen.blaster.core.Blackbox.note("↩️ Google через IPv4 выхода «$name» ($v4s, IPv6 — $v6s)$tail")
+                when (want) {
+                    com.zen.blaster.core.ConfigBuilder.GOOGLE6_MODE -> {
+                        say("🔁 Для Google IPv4 выхода — $v4s, а IPv6 — ${g.v6}: Google, YouTube и Gemini " +
+                            "пускаю через IPv6$tail")
+                        com.zen.blaster.core.Blackbox.note("🔁 Google через IPv6 выхода «$name»: IPv4 — $v4s, " +
+                            "IPv6 — ${g.v6}$tail")
+                    }
+                    com.zen.blaster.core.ConfigBuilder.AI_MODE -> {
+                        val cc = p.googleExit(aiVia)?.v4.orEmpty()
+                        say("🤖 Для Google выход «$name» — $v4s" + (if (g.v6 != null) " (IPv6 — ${g.v6})" else ", IPv6 нет") +
+                            ": Gemini и AI Studio пускаю через «$aiVia»" + (if (cc.isNotEmpty()) " (её Google видит как $cc)" else "") +
+                            ", остальное — как было$tail")
+                        com.zen.blaster.core.Blackbox.note("🤖 ИИ-выход: Gemini через «$aiVia», выход «$name» для Google — $v4s$tail")
+                    }
+                    else -> if (was != com.zen.blaster.core.ConfigBuilder.RULE_MODE) {
+                        say("↩️ Google снова через IPv4 выхода ($v4s)$tail")
+                        com.zen.blaster.core.Blackbox.note("↩️ Google через IPv4 выхода «$name» ($v4s, IPv6 — $v6s)$tail")
+                    }
                 }
             }
         }
         val blocked = com.zen.blaster.core.LocalProbe.GOOGLE_BLOCKED
-        if (fits && !want) {
+        if (fits && !six) {
             say("💡 Для Google IPv4 выхода — $v4s, а IPv6 — ${g.v6}. Включите в настройках " +
                 "«Google, YouTube и Gemini через IPv6» — и Gemini с этой ноды заработает")
-        } else if (!fits && g.v4 in blocked && (g.v6 == null || g.v6 in blocked)) {
+        } else if (!fits && g.v4 in blocked && !aiOn) {
+            val why = when {
+                !p.aiExitAuto -> " Включите «ИИ-выход» в настройках — Gemini пойдёт через ноду, которую Google пускает."
+                aiNames.isEmpty() -> " ИИ-выходу некуда: нет ноды, которую Google по замеру пускает (замер появляется, " +
+                    "когда к ноде подключались)."
+                else -> " ИИ-выходы (${aiNames.joinToString { "«$it»" }}) в этой сети не ответили."
+            }
             val msg = "Для Google выход «$name» — $v4s по IPv4" +
                 (if (g.v6 != null) " и ${g.v6} по IPv6" else ", а IPv6 у выхода нет") +
-                ": Gemini с этой ноды не ответит, Google и YouTube покажут эту страну"
+                ": Gemini с этой ноды не ответит, Google и YouTube покажут эту страну." + why
             say("⚠️ $msg")
             com.zen.blaster.core.Blackbox.note("⚠️ $msg")
         }

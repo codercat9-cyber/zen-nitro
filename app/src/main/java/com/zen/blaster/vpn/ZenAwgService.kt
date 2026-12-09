@@ -637,6 +637,7 @@ open class ZenAwgService : VpnService() {
         rxAt = 0L
         startPing()
         watchNetwork()
+        com.zen.blaster.core.RadioKeeper.turbo = com.zen.blaster.core.Prefs(this).turbo
         com.zen.blaster.core.RadioKeeper.start(this) { say(log = it) }
         // СТОРОЖ ПО СЧЁТЧИКАМ (3.9.9) — БЕЗ ЕДИНОГО ЛИШНЕГО ПАКЕТА.
         //
