@@ -99,6 +99,18 @@ class Prefs(context: Context) {
     var googleV6Auto: Boolean
         get() = sp.getBoolean("googleV6Auto", true)
         set(v) = sp.edit().putBoolean("googleV6Auto", v).apply()
+    // ИИ-ВЫХОД (4.0.1): Gemini и AI Studio — через другую ноду, которую Google
+    // пускает, когда выход текущей для Google — запретная страна, а IPv6 не
+    // спасает (см. ConfigBuilder.AI_GOOGLE).
+    var aiExitAuto: Boolean
+        get() = sp.getBoolean("aiExitAuto", true)
+        set(v) = sp.edit().putBoolean("aiExitAuto", v).apply()
+    // ТУРБО ПРИ ПЛОХОЙ СЕТИ (4.0.1): пинок немых соединений и подогрев радио
+    // на любой сотовой сети при включённом экране (ZenVpnService.kickMute,
+    // RadioKeeper).
+    var turbo: Boolean
+        get() = sp.getBoolean("turbo", true)
+        set(v) = sp.edit().putBoolean("turbo", v).apply()
     var tunStack: String                       // auto | system | gvisor | mixed
         get() = sp.getString("tunStack", "auto") ?: "auto"
         set(v) = sp.edit().putString("tunStack", v).apply()

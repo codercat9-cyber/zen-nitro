@@ -124,7 +124,8 @@ object NodeConfig {
             localPass = if (prefs.localAuth) prefs.localPass else "",
             dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(),
             chainViaDpi = prefs.chainVpnViaDpi && dpiOn,
-            race = race, xrayFirst = race && xrayFirst(ctx, prefs, n)
+            race = race, xrayFirst = race && xrayFirst(ctx, prefs, n),
+            aiExits = aiExits(ctx, prefs, n)
         ).toString()
         return box to xray
     }
@@ -180,5 +181,31 @@ object NodeConfig {
                 .thenByDescending { if (now - it.lastOkAt < 24 * 3600_000L) it.lastOkAt else 0L }
                 .thenBy { if (it.ping > 0) it.ping else Int.MAX_VALUE }
         )
+    }
+
+    // ИИ-ВЫХОД (4.0.1) — см. ConfigBuilder.AI_GOOGLE. До двух нод, чей IPv4
+    // Google по замеру (не старше недели) видит разрешённой страной. Пусто,
+    // если текущую Google и так пускает или её спасает IPv6. Замера текущей
+    // нет — выходы кладём: режим всё равно включит только замер.
+    fun aiExits(ctx: Context, prefs: Prefs, cur: Node?): List<Node> {
+        if (cur == null || !prefs.aiExitAuto || prefs.proxyMode) return emptyList()
+        val blocked = LocalProbe.GOOGLE_BLOCKED
+        prefs.googleExit(cur.name)?.let { g ->
+            if (g.v4.isNotEmpty() && g.v4 !in blocked) return emptyList()
+            if (prefs.googleV6Auto && LocalProbe.wantGoogle6(g.v4, g.v6)) return emptyList()
+        }
+        val carrier = NetInfo.carrierKey(ctx)
+        val wins = prefs.carrierWins(carrier)
+        val losses = prefs.carrierLosses(carrier)
+        val now = System.currentTimeMillis()
+        return prefs.cachedNodes().filter { n ->
+            n.supported() && traitKey(n) != traitKey(cur) && !n.wl && !XrayEngine.handles(n) &&
+                prefs.googleExit(n.name)?.let {
+                    it.v4.isNotEmpty() && it.v4 !in blocked && now - it.at < 7 * 86_400_000L } == true
+        }.sortedWith(
+            compareBy<Node> { if ((losses[traitKey(it)] ?: 0) >= 3) 1 else 0 }
+                .thenByDescending { wins[traitKey(it)] ?: 0L }
+                .thenBy { if (it.ping > 0) it.ping else Int.MAX_VALUE }
+        ).distinctBy { traitKey(it) }.take(2)
     }
 }

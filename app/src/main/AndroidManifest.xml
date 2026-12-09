@@ -153,6 +153,15 @@
                 android:value="false" />
         </service>
 
+        <!-- Туннель был включён, а Zen обновили — поднимаем его снова (4.0.1). -->
+        <receiver
+            android:name=".vpn.UpdateResume"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Через него установщик системы читает скачанный APK. Начиная с
              Android 7 передать file:// нельзя — прилетает FileUriExposedException.
              Область видимости задана в res/xml/file_paths.xml: только update/. -->

@@ -58,9 +58,14 @@ object RadioKeeper {
         thread = null
     }
 
+    // Турбо (4.0.1): греть на ЛЮБОЙ сотовой сети, не только на узкой. На LTE
+    // модем после ~10 с тишины уходит в экономный режим, и первый тап после
+    // паузы ждёт его пробуждения — сотни миллисекунд на каждый «буксует».
+    @Volatile var turbo = false
+
     private fun needed(ctx: Context): Boolean = try {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-        pm.isInteractive && NetInfo.slowMobile(ctx)
+        pm.isInteractive && (NetInfo.slowMobile(ctx) || (turbo && NetInfo.snapshot(ctx).mobile))
     } catch (_: Throwable) { false }
 
     // Один DNS-запрос «ya.ru A» мимо туннеля. Ответ ждём недолго: важен

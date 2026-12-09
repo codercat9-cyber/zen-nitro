@@ -286,7 +286,7 @@ object XrayEngine {
         else if (!claimed) claim()
         return try {
             val cfg = File(ctx.filesDir, "xray_config.json")
-            val ready = withSocks(retargetDpi(cloudflareSafe(resolveServer(configJson, onLog), onLog)))
+            val ready = withSocks(retargetDpi(cloudflareSafe(resolveServer(hopFloor(configJson), onLog), onLog)))
             cfg.writeText(if (fromModule) toFinalmask(ready) else ready)
 
             val pb = ProcessBuilder(cmd + listOf("run", "-c", cfg.absolutePath))
@@ -700,6 +700,36 @@ object XrayEngine {
             .put("settings", JSONObject().put("fragment", JSONObject()
                 .put("packets", "tlshello").put("length", "100-200").put("interval", "10-20"))))
     }
+
+    // ПОЛ ПРЫЖКА UDP — НА ЛЮБОМ КОНФИГЕ (4.0.1).
+    //
+    // 09.12.2026, Tele2: шейпер выбрал смену потока «3–6 с», Xray отверг конфиг
+    // («interval must be at least 5», код 23) — и та же форма лежала в конфиге,
+    // который служба сохранила для плитки: подъём из шторки падал тем же кодом.
+    // Шейпер теперь пол держит сам (Shaper.HOP_MIN), а здесь — страховка для
+    // конфигов, собранных до обновления, и для чужих (сырой JSON подписки).
+    internal fun hopFloor(configJson: String): String = try {
+        val o = JSONObject(configJson)
+        var fixed = 0
+        val outs = o.optJSONArray("outbounds")
+        if (outs != null) for (i in 0 until outs.length()) {
+            val u = outs.optJSONObject(i)?.optJSONObject("streamSettings")
+                ?.optJSONObject("finalmask")?.optJSONArray("udp") ?: continue
+            for (j in 0 until u.length()) {
+                val st = u.optJSONObject(j)?.takeIf { it.optString("type") == "udphop" }
+                    ?.optJSONObject("settings") ?: continue
+                val raw = st.opt("interval")?.toString()?.trim().orEmpty()
+                val m = Regex("^(\\d+)(?:-(\\d+))?$").find(raw) ?: continue
+                val lo = m.groupValues[1].toInt()
+                val hi = m.groupValues[2].ifEmpty { m.groupValues[1] }.toInt()
+                if (lo >= Shaper.HOP_MIN) continue
+                val nlo = Shaper.HOP_MIN
+                st.put("interval", "$nlo-${maxOf(nlo, hi)}")
+                fixed++
+            }
+        }
+        if (fixed == 0) configJson else o.toString()
+    } catch (_: Throwable) { configJson }
 
     // НАРЕЗКА — В FINALMASK, А НЕ ЧЕРЕЗ ВЫХОД freedom (22.11.2026).
     //
