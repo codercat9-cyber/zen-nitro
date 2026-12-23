@@ -233,6 +233,8 @@ object XrayConfigParser {
                         sni = sni,
                         pbk = reality?.optString("publicKey") ?: "",
                         sid = reality?.optString("shortId") ?: "",
+                        spx = reality?.optString("spiderX") ?: "",
+                        pqv = reality?.optString("mldsa65Verify") ?: "",
                         transport = if (net == "splithttp") "xhttp" else net,
                         path = path, host = host, serviceName = svc,
                         alpn = alpn,
@@ -261,6 +263,30 @@ object XrayConfigParser {
                         addr = s.optString("address"), port = s.optInt("port", 443),
                         password = s.optString("password"),
                         method = s.optString("method")
+                    )
+                }
+                "hysteria", "hysteria2" -> {
+                    val s = o.optJSONObject("settings") ?: continue
+                    val hy = st.optJSONObject("hysteriaSettings")
+                    val auth = hy?.optString("auth").orEmpty().ifEmpty { s.optString("auth") }.ifEmpty { s.optString("password") }
+                    val addr = s.optString("address")
+                    if (addr.isEmpty()) continue
+                    var obfs = ""; var obfsPw = ""; var hop = ""
+                    st.optJSONObject("finalmask")?.optJSONArray("udp")?.let { arr ->
+                        for (j in 0 until arr.length()) {
+                            val m = arr.optJSONObject(j) ?: continue
+                            when (m.optString("type")) {
+                                "salamander" -> { obfs = "salamander"; obfsPw = m.optJSONObject("settings")?.optString("password").orEmpty() }
+                                "udphop" -> hop = m.optJSONObject("settings")?.optString("remotePorts").orEmpty()
+                            }
+                        }
+                    }
+                    return Node(
+                        type = "Hysteria2", name = name,
+                        addr = addr, port = s.optInt("port", 443),
+                        auth = auth, sni = sni, alpn = alpn,
+                        obfs = obfs, obfsPw = obfsPw, hopPorts = hop,
+                        insecure = tls?.optBoolean("allowInsecure") ?: false
                     )
                 }
             }

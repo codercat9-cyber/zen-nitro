@@ -232,14 +232,36 @@ object Subscriptions {
             }
             if (part.isEmpty()) continue
             gotFrom += short
-            // Нода-группа из JSON совпала с обычной ссылкой (первый сервер
-            // группы тот же): побеждает ссылка, но конфиг группы переезжает
-            // к ней — иначе запасные серверы терялись бы при склейке.
+            // Нода-группа из JSON совпала с обычной ссылкой (по ключу либо по
+            // нормализованному имени внутри той же подписки, когда в URI стоял
+            // только один сервер из пула балансировщика, как у «АВТО ВЫБОР» и
+            // «АВТО ОБХОД ( БС )» Пантеры): переносим конфиг группы с запасными
+            // серверами и недостающие поля Reality (pqv/spx/fp).
             for (n in part) {
                 val k = mergeKey(n)
                 val had = merged[k]
-                if (had == null) merged[k] = n
-                else if (had.raw.isEmpty() && n.raw.isNotEmpty()) merged[k] = had.copy(raw = n.raw)
+                if (had != null) {
+                    merged[k] = had.copy(
+                        raw = had.raw.ifEmpty { n.raw },
+                        spx = had.spx.ifEmpty { n.spx },
+                        pqv = had.pqv.ifEmpty { n.pqv },
+                        fp = had.fp.ifEmpty { n.fp }
+                    )
+                } else if (n.raw.isNotEmpty()) {
+                    val plain = n.name.filter { it.isLetterOrDigit() }.lowercase()
+                    val byNameKey = if (plain.length >= 4) merged.entries.firstOrNull { (_, m) ->
+                        m.raw.isEmpty() && m.name.filter { it.isLetterOrDigit() }.lowercase() == plain
+                    }?.key else null
+                    if (byNameKey != null) {
+                        val m = merged.getValue(byNameKey)
+                        merged[byNameKey] = m.copy(
+                            raw = n.raw,
+                            spx = m.spx.ifEmpty { n.spx },
+                            pqv = m.pqv.ifEmpty { n.pqv },
+                            fp = m.fp.ifEmpty { n.fp }
+                        )
+                    } else merged[k] = n
+                } else merged[k] = n
             }
         }
         if (merged.isNotEmpty()) {
@@ -575,7 +597,9 @@ object Subscriptions {
         val p = u.q
         return Node("VLESS", name.ifEmpty { addr }, addr, port, uuid = uuid,
             encryption = (p["encryption"] ?: "").takeIf { it != "none" } ?: "",
-            sni = p["sni"] ?: "", pbk = p["pbk"] ?: "", sid = p["sid"] ?: "", flow = p["flow"] ?: "",
+            sni = p["sni"] ?: "", pbk = p["pbk"] ?: "", sid = p["sid"] ?: "",
+            spx = p["spx"] ?: p["spiderX"] ?: "", pqv = p["pqv"] ?: p["mldsa65Verify"] ?: "",
+            flow = p["flow"] ?: "",
             transport = p["type"] ?: "tcp", path = p["path"] ?: "", host = p["host"] ?: "",
             serviceName = p["serviceName"] ?: "", alpn = p["alpn"] ?: "", security = p["security"] ?: "tls",
             fp = p["fp"] ?: "",

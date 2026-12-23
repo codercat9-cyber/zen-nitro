@@ -160,14 +160,19 @@ object ClashApi {
         if (outs != null) for (i in 0 until outs.length()) {
             val o = outs.optJSONObject(i) ?: continue
             if (o.optString("tag") == "dpi-socks") {
-                o.put("server_port", ByeDpi.port); changed = true
+                o.put("server_port", ByeDpi.port)
+                if (o.optString("server") == "127.0.0.1") o.put("inet4_bind_address", "127.0.0.1")
+                changed = true
             }
             // Ход к Xray: его SOCKS теперь на случайном порту и с паролем
             // (см. XrayEngine.claim) — подставляем те, что выпали сейчас.
             // При гонке ядер ход к Xray — «proxy-x», а «proxy» — селектор.
+            // inet4_bind_address = 127.0.0.1 не даёт sing-box привязывать
+            // loopback-сокет к сотовому интерфейсу rmnet_dataN при auto_detect_interface.
             if (o.optString("tag") in setOf("proxy", ConfigBuilder.RACE_XRAY) && o.optString("type") == "socks" &&
                 o.optString("server") == "127.0.0.1") {
                 o.put("server_port", XrayEngine.port)
+                o.put("inet4_bind_address", "127.0.0.1")
                 if (XrayEngine.user.isNotEmpty())
                     o.put("username", XrayEngine.user).put("password", XrayEngine.pass)
                 changed = true

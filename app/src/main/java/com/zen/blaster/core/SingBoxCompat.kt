@@ -59,7 +59,7 @@ object SingBoxCompat {
         // стартовать («missing domain resolver»). Спрашиваем систему: имя
         // DoH-сервера и так известно всем, а ходить по кругу через самого
         // себя резолвер не может.
-        if (!Resolver.isIpLiteral(host)) o.put("domain_resolver", SYS)
+        if (!Resolver.isIpLiteral(host)) o.put("domain_resolver", if (tag == BOOT) SYS else BOOT)
         return o
     }
 

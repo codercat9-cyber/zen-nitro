@@ -789,6 +789,15 @@ open class ZenAwgService : VpnService() {
     }
     @Volatile private var startPending = false
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Смахивание карточки приложения не должно рвать работающий туннель Amnezia.
+        if (tunFd != null || startPending || AmneziaCore.running) {
+            updateNotif(null)
+            return
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() { stop(); super.onDestroy() }
     override fun onRevoke() { stop(); super.onRevoke() }
 

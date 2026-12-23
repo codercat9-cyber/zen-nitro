@@ -42,6 +42,9 @@ object LightHello {
     // Такой ноде — полный Chrome с ML-KEM, остальным по-прежнему лёгкое.
     // pqNow ставит MainActivity на подъём ноды (Prefs.pqNodes или проба).
     @Volatile var pqNow = false
+    // Теги отдельных выходов (например, ai-1/ai-2), которым нужен полный Chrome
+    // даже когда основная нода идёт лёгким приветствием.
+    @Volatile var pqTags: Set<String> = emptySet()
 
     fun pqRefused(line: String): Boolean =
         line.contains("REALITY: received real certificate") || line.contains("reality verification failed", ignoreCase = true)
@@ -66,7 +69,8 @@ object LightHello {
             val fp = utls.optString("fingerprint").lowercase()
             val reality = tls.optJSONObject("reality")?.optBoolean("enabled") == true
             if (!heavy(fp, reality)) continue
-            if ((allowHeavy || (pqNow && reality)) && fp in setOf("chrome", "firefox")) continue
+            val tag = o.optString("tag")
+            if ((allowHeavy || ((pqNow || tag in pqTags) && reality)) && fp in setOf("chrome", "firefox")) continue
             utls.put("fingerprint", LIGHT)
             done += "${o.optString("tag")}: ${fp.ifEmpty { "по умолчанию" }} → $LIGHT"
         }

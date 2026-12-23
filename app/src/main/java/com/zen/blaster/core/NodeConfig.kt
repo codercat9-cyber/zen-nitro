@@ -89,7 +89,8 @@ object NodeConfig {
     // То же, что собирает плитка и обычное подключение без откатов.
     fun build(ctx: Context, prefs: Prefs, n: Node): Pair<String, String> {
         prefs.applyTuning()
-        LightHello.pqNow = (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) && "${n.addr}:${n.port}" in prefs.pqNodes()
+        LightHello.pqNow = (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) &&
+            (n.pqv.isNotEmpty() || "${n.addr}:${n.port}" in prefs.pqNodes() || n.sub in prefs.pqSubs())
         val dpiOn = prefs.dpiEnabled
         // Ядро, выбранное руками, действует и здесь (плитка, always-on), как в
         // приложении: sing-box — кроме транспортов, которых он не умеет.
@@ -112,6 +113,7 @@ object NodeConfig {
                 bait = AwgBait.fromProfiles(prefs.awgProfiles())).toString()
         else ""
         val (hyDown, hyUp) = brutal(ctx, prefs)
+        val aiNodes = aiExits(ctx, prefs, n)
         val box = ConfigBuilder.build(
             n, prefs.geoRouting, prefs.ipv6, true, dpiOn, prefs.geoDir(), prefs.armor, viaXray,
             prefs.proxyMode, front,
@@ -125,7 +127,8 @@ object NodeConfig {
             dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(),
             chainViaDpi = prefs.chainVpnViaDpi && dpiOn,
             race = race, xrayFirst = race && xrayFirst(ctx, prefs, n),
-            aiExits = aiExits(ctx, prefs, n)
+            aiExits = aiNodes,
+            aiPqKeys = aiPqKeys(prefs, aiNodes)
         ).toString()
         return box to xray
     }
@@ -183,29 +186,91 @@ object NodeConfig {
         )
     }
 
-    // ИИ-ВЫХОД (4.0.1) — см. ConfigBuilder.AI_GOOGLE. До двух нод, чей IPv4
-    // Google по замеру (не старше недели) видит разрешённой страной. Пусто,
-    // если текущую Google и так пускает или её спасает IPv6. Замера текущей
-    // нет — выходы кладём: режим всё равно включит только замер.
+    // ИИ-ВЫХОД (4.0.6) — см. ConfigBuilder.AI_GOOGLE. До трёх нод, через
+    // которые Google пускает Gemini: сначала проверенные по замеру (не старше
+    // недели, IPv4 разрешён), а если замеренных мало — добираем европейские /
+    // американские ноды без блокирующих признаков, чтобы Gemini работал на
+    // любой ноде сразу из коробки, даже до ручного обхода всех серверов.
+    private val AI_CAND_GOOD = Regex(
+        "(\\b(us|usa|nl|de|fi|fr|at|pl|se|ch|gb|uk|ca|es|it|cz|lv|lt|ee|no|dk|ie|be|pt|ro|bg|hu|sk|si|hr|jp|sg|kr)\\b|" +
+        "сша|нидерланд|герман|финлянд|франц|австри|польш|швеци|швейцар|британ|канад|испан|итали|латви|литв|эстон|норвег|япони|сингапур|" +
+        "usa|united states|netherlands|germany|finland|france|austria|poland|sweden|switzerland|canada|spain|italy|latvia|estonia|" +
+        "🇺🇸|🇳🇱|🇩🇪|🇫🇮|🇫🇷|🇦🇹|🇵🇱|🇸🇪|🇨🇭|🇬🇧|🇨🇦|🇪🇸|🇮🇹|🇱🇻|🇱🇹|🇪🇪|🇳🇴|🇯🇵|🇸🇬)",
+        RegexOption.IGNORE_CASE
+    )
+    private val AI_CAND_SKIP = Regex("(росси|москв|питер|спб|нск|казах|беларус|китай|гонконг|🇷🇺|🇧🇾|🇨🇳|🇭🇰|🇰🇿|обход|бел(ые|ый)\\s*спис|\\bбс\\b|\\bwl\\b)", RegexOption.IGNORE_CASE)
+
+    // Ключи (addr:port) среди ИИ-выходов, которым нужен полный Chrome (PQ Reality).
+    fun aiPqKeys(prefs: Prefs, nodes: List<Node>): Set<String> {
+        val pqNodes = prefs.pqNodes()
+        val pqSubs = prefs.pqSubs()
+        return nodes.mapNotNull { n ->
+            val k = traitKey(n)
+            if (n.pqv.isNotEmpty() || k in pqNodes || (n.sub.isNotEmpty() && n.sub in pqSubs)) k else null
+        }.toHashSet()
+    }
+
     fun aiExits(ctx: Context, prefs: Prefs, cur: Node?): List<Node> {
-        if (cur == null || !prefs.aiExitAuto || prefs.proxyMode) return emptyList()
+        if (cur == null || !prefs.aiExitAuto || prefs.aiRoute != "auto" || prefs.proxyMode) return emptyList()
         val blocked = LocalProbe.GOOGLE_BLOCKED
-        prefs.googleExit(cur.name)?.let { g ->
+        prefs.googleExit(traitKey(cur))?.let { g ->
             if (g.v4.isNotEmpty() && g.v4 !in blocked) return emptyList()
-            if (prefs.googleV6Auto && LocalProbe.wantGoogle6(g.v4, g.v6)) return emptyList()
+            // НЕ выкидываем ai-1..ai-3 при wantGoogle6: на части нод (напр. Messengers)
+            // ipv6.google.com отвечает NL, а сам gemini.google.com всё равно видит RU.
+            // В режимах Rule/google6 выходы ai-* спят и ничего не замедляют, но готовы
+            // мгновенно спасти Gemini через AI_MODE.
         }
         val carrier = NetInfo.carrierKey(ctx)
         val wins = prefs.carrierWins(carrier)
         val losses = prefs.carrierLosses(carrier)
+        val xrayOnly = prefs.xrayNodes()
+        val aiBad = prefs.aiBoxBad()
         val now = System.currentTimeMillis()
-        return prefs.cachedNodes().filter { n ->
-            n.supported() && traitKey(n) != traitKey(cur) && !n.wl && !XrayEngine.handles(n) &&
-                prefs.googleExit(n.name)?.let {
-                    it.v4.isNotEmpty() && it.v4 !in blocked && now - it.at < 7 * 86_400_000L } == true
+        val pool = prefs.cachedNodes().filter { n ->
+            n.supported() && traitKey(n) != traitKey(cur) && !n.wl && !n.wlLike() && !XrayEngine.handles(n) && !n.gone
+        }
+        // ai-* работают внутри sing-box: отдаём приоритет TCP/VLESS и нодам,
+        // где в этой сети побеждал sing-box (а не только Xray / Hysteria2).
+        // Уводим в хвост aiBad — тех, кто уже провалился в sing-box pickAi().
+        fun boxPenalty(n: Node): Int {
+            val k = traitKey(n)
+            val base = when (prefs.coreWin(carrier, k)) {
+                "box" -> 0
+                "xray" -> if (n.quic()) 3 else 2
+                else -> if (k in xrayOnly) 2 else if (n.quic()) 1 else 0
+            }
+            return if (k in aiBad) base + 10 else base
+        }
+        val proven = pool.filter { n ->
+            prefs.googleExit(traitKey(n))?.let {
+                it.v4.isNotEmpty() && it.v4 !in blocked && now - it.at < 7 * 86_400_000L
+            } == true
         }.sortedWith(
-            compareBy<Node> { if ((losses[traitKey(it)] ?: 0) >= 3) 1 else 0 }
+            compareBy<Node> { if (traitKey(it) in aiBad) 1 else 0 }
+                .thenBy { if ((losses[traitKey(it)] ?: 0) >= 3) 1 else 0 }
+                .thenBy { val v6 = prefs.googleExit(traitKey(it))?.v6.orEmpty(); if (v6 in blocked) 1 else 0 }
+                .thenBy { boxPenalty(it) }
                 .thenByDescending { wins[traitKey(it)] ?: 0L }
                 .thenBy { if (it.ping > 0) it.ping else Int.MAX_VALUE }
-        ).distinctBy { traitKey(it) }.take(2)
+        ).distinctBy { traitKey(it) }
+        val provenGood = proven.filter { traitKey(it) !in aiBad }
+        if (provenGood.size >= 3) return provenGood.take(3)
+        val provenKeys = proven.map { traitKey(it) }.toHashSet()
+        val fallback = pool.filter { n ->
+            traitKey(n) !in provenKeys &&
+                prefs.googleExit(traitKey(n))?.let {
+                    it.v4 in blocked || (it.v4.isEmpty() && it.v6 in blocked)
+                } != true &&
+                !AI_CAND_SKIP.containsMatchIn(n.name) &&
+                AI_CAND_GOOD.containsMatchIn(n.name)
+        }.sortedWith(
+            compareBy<Node> { if (traitKey(it) in aiBad) 1 else 0 }
+                .thenBy { if ((losses[traitKey(it)] ?: 0) >= 3) 1 else 0 }
+                .thenBy { boxPenalty(it) }
+                .thenByDescending { wins[traitKey(it)] ?: 0L }
+                .thenByDescending { it.lastOkAt }
+                .thenBy { if (it.ping > 0) it.ping else Int.MAX_VALUE }
+        ).distinctBy { traitKey(it) }
+        return (provenGood + fallback + proven.filter { traitKey(it) in aiBad }).distinctBy { traitKey(it) }.take(3)
     }
 }

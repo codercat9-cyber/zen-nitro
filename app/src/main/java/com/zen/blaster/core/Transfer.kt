@@ -22,14 +22,47 @@ object Transfer {
     val targetName: String get() = if (com.zen.blaster.BuildConfig.STEALTH) "обычную версию" else "стелс-версию"
 
     fun export(p: Prefs): String = JSONObject()
-        .put("v", 1)
+        .put("v", 2)
         .put("subs", JSONArray().apply { p.subscriptions().forEach { put(JSONObject().put("name", it.name).put("url", it.url)) } })
+        .put("wlLinks", JSONArray(p.wlLinks()))
+        .put("manualLinks", JSONArray(p.manualLinks()))
         .put("awg", JSONArray().apply { p.awgProfiles().forEach { put(it.toJson()) } })
+        .put("nodeLabels", JSONObject().apply { p.nodeLabels().forEach { (k, v) -> put(k, v) } })
         .put("splitApps", JSONArray(p.splitApps().toList()))
         .put("routeBlock", p.routeBlock).put("routeProxy", p.routeProxy).put("routeDirect", p.routeDirect)
         .put("geoRouting", p.geoRouting).put("killSwitch", p.killSwitch)
         .put("antiMl", p.antiMl).put("adBlock", p.adBlock).put("themeId", p.themeId)
         .toString()
+
+    // Автоматическое зеркало подписок и профилей во внешнюю папку приложения:
+    // пустым набором никогда не затираем.
+    fun autoBackup(ctx: Context, p: Prefs = Prefs(ctx)) {
+        try {
+            if (p.subscriptions().isEmpty() && p.wlLinks().isEmpty() &&
+                p.manualLinks().isEmpty() && p.awgProfiles().isEmpty()) return
+            val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+            val out = java.io.File(dir, "zen-auto-backup.json")
+            val tmp = java.io.File(dir, "zen-auto-backup.json.tmp")
+            tmp.writeText(export(p), Charsets.UTF_8)
+            if (!tmp.renameTo(out)) {
+                out.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    fun tryRestoreIfEmpty(ctx: Context, p: Prefs = Prefs(ctx)): Boolean = try {
+        if (p.subscriptions().isNotEmpty() || p.wlLinks().isNotEmpty() ||
+            p.manualLinks().isNotEmpty() || p.awgProfiles().isNotEmpty()) false
+        else {
+            val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+            val f = java.io.File(dir, "zen-auto-backup.json")
+            if (f.isFile && f.length() > 10) {
+                val (s, a) = import(ctx, f.readText(Charsets.UTF_8))
+                s > 0 || a > 0 || p.wlLinks().isNotEmpty() || p.manualLinks().isNotEmpty()
+            } else false
+        }
+    } catch (_: Throwable) { false }
 
     // Сливаем, а не затираем: то, что уже есть во второй версии, остаётся.
     // Возвращает, сколько подписок и профилей добавилось.
@@ -39,10 +72,18 @@ object Transfer {
         var subs = 0; var awg = 0
         o.optJSONArray("subs")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let {
             if (p.addSubscription(it.optString("name"), it.optString("url"))) subs++ } }
+        o.optJSONArray("wlLinks")?.let { a -> for (i in 0 until a.length()) {
+            val u = a.optString(i).trim(); if (u.isNotEmpty()) p.addWlLink(u) } }
+        o.optJSONArray("manualLinks")?.let { a -> for (i in 0 until a.length()) {
+            val u = a.optString(i).trim(); if (u.isNotEmpty()) p.addManualLink(u) } }
         val have = p.awgProfiles().map { it.name }.toSet()
         o.optJSONArray("awg")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let {
             val pr = com.zen.blaster.model.AwgProfile.fromJson(it)
             if (pr.name !in have) { p.addAwgProfile(pr); awg++ } } }
+        o.optJSONObject("nodeLabels")?.let { nl ->
+            val cur = p.nodeLabels()
+            nl.keys().forEach { k -> if (k !in cur) p.setNodeLabel(k, nl.optString(k)) }
+        }
         o.optJSONArray("splitApps")?.let { a ->
             val set = (0 until a.length()).map { a.getString(it) }.toSet()
             if (set.isNotEmpty() && p.splitApps().isEmpty()) p.setSplitApps(set) }
@@ -55,6 +96,7 @@ object Transfer {
         if (o.has("antiMl")) p.antiMl = o.optBoolean("antiMl")
         if (o.has("adBlock")) p.adBlock = o.optBoolean("adBlock")
         o.optString("themeId").takeIf { it.isNotEmpty() }?.let { p.themeId = it }
+        autoBackup(ctx, p)
         Blackbox.note("📦 перенос из второй версии Zen: подписок +$subs, профилей Amnezia +$awg")
         return subs to awg
     }

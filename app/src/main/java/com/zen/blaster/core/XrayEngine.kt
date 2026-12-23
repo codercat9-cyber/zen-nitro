@@ -300,7 +300,10 @@ object XrayEngine {
             // Reality-ноды, которые цепочку не проверяют вовсе.
             pb.environment()["SSL_CERT_DIR"] = CA_DIRS
             // Память ядра (MemTune): мягкий потолок кучи и частота сборки мусора.
-            if (memLimitMb > 0) pb.environment()["GOMEMLIMIT"] = "${memLimitMb}MiB"
+            // Без потолка куча Go в фоне раздувает связку до >145 МБ, и HyperOS
+            // убивает процесс по мало памяти.
+            val effMem = if (memLimitMb > 0) memLimitMb else 64
+            pb.environment()["GOMEMLIMIT"] = "${effMem}MiB"
             if (gogc != 100) pb.environment()["GOGC"] = gogc.toString()
             val p = pb.start()
             proc = p
@@ -588,6 +591,9 @@ object XrayEngine {
             .put("tag", "socks-in").put("listen", "127.0.0.1").put("port", SOCKS_PORT)
             .put("protocol", "socks")
             .put("settings", JSONObject().put("udp", true).put("auth", "noauth"))
+            .put("sniffing", JSONObject().put("enabled", true)
+                .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                .put("routeOnly", true))
         return JSONObject()
             .put("log", JSONObject().put("loglevel", "info"))
             .put("inbounds", JSONArray().put(inbound))
@@ -626,7 +632,10 @@ object XrayEngine {
         root.put("inbounds", JSONArray().put(JSONObject()
             .put("tag", "socks-in").put("listen", "127.0.0.1").put("port", SOCKS_PORT)
             .put("protocol", "socks")
-            .put("settings", JSONObject().put("udp", true).put("auth", "noauth"))))
+            .put("settings", JSONObject().put("udp", true).put("auth", "noauth"))
+            .put("sniffing", JSONObject().put("enabled", true)
+                .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                .put("routeOnly", true))))
         root.optJSONObject("routing")?.optJSONArray("rules")?.let { rules ->
             val kept = JSONArray()
             rules@ for (i in 0 until rules.length()) {
@@ -648,6 +657,25 @@ object XrayEngine {
                 kept.put(rule)
             }
             root.getJSONObject("routing").put("rules", kept)
+        }
+        // Балансировщик без fallbackTag возвращает empty tag, пока observatory
+        // ещё не успел замерить (или в группе 1 сервер). Подставляем первый
+        // подходящий выход, чтобы старт шёл сразу, без ошибок dispatcher.
+        root.optJSONObject("routing")?.optJSONArray("balancers")?.let { bals ->
+            val outs = root.optJSONArray("outbounds")
+            val proxyTags = (0 until (outs?.length() ?: 0)).mapNotNull { i ->
+                val o = outs?.optJSONObject(i) ?: return@mapNotNull null
+                val t = o.optString("tag")
+                if (t.isNotEmpty() && o.optString("protocol") in PROXY) t else null
+            }
+            for (i in 0 until bals.length()) {
+                val b = bals.optJSONObject(i) ?: continue
+                if (b.optString("fallbackTag").isNotEmpty()) continue
+                val sels = b.optJSONArray("selector")
+                val prefixes = (0 until (sels?.length() ?: 0)).map { sels!!.optString(it) }.filter { it.isNotEmpty() }
+                val fb = proxyTags.firstOrNull { t -> prefixes.any { t.startsWith(it) } } ?: proxyTags.firstOrNull()
+                if (!fb.isNullOrEmpty()) b.put("fallbackTag", fb)
+            }
         }
         // DNS провайдера с гео-ссылками Xray тоже не загрузит — без него.
         root.optJSONObject("dns")?.let { if (GEO_ANY.containsMatchIn(it.toString())) root.remove("dns") }
@@ -693,7 +721,9 @@ object XrayEngine {
             if (net in setOf("kcp", "mkcp", "quic") || sec == "none") continue
             val so = st.optJSONObject("sockopt") ?: JSONObject().also { st.put("sockopt", it) }
             if (reroll && !so.has("tcpUserTimeout")) so.put("tcpUserTimeout", REROLL_MS)
-            if (fragOn && !(antiMl && sec == "reality") && so.optString("dialerProxy").isEmpty()) {
+            val rlFp = st.optJSONObject("realitySettings")?.optString("fingerprint").orEmpty()
+            val heavyReality = sec == "reality" && rlFp in ConfigBuilder.HEAVY_FP
+            if (fragOn && (!(antiMl && sec == "reality") || heavyReality) && so.optString("dialerProxy").isEmpty()) {
                 so.put("dialerProxy", FRAG_TAG); needFrag = true }
         }
         if (needFrag && FRAG_TAG !in tags) outs.put(JSONObject().put("tag", FRAG_TAG).put("protocol", "freedom")
@@ -853,13 +883,17 @@ object XrayEngine {
 
         val sni = if (front) frontDomain
                   else n.sni.ifEmpty { if (n.host.isNotEmpty()) n.host else n.addr }
-        val useFp = xrayFp(if (armor && fp.isNotEmpty()) fp else n.fp, reality = n.pbk.isNotEmpty())
+        val useFp = if (n.pbk.isNotEmpty() && n.pqv.isNotEmpty()) "chrome"
+                    else xrayFp(if (armor && fp.isNotEmpty()) fp else n.fp, reality = n.pbk.isNotEmpty())
         when {
             n.pbk.isNotEmpty() -> {
                 stream.put("security", "reality")
-                stream.put("realitySettings", JSONObject()
+                val rs = JSONObject()
                     .put("serverName", sni).put("publicKey", n.pbk)
-                    .put("shortId", n.sid).put("fingerprint", useFp))
+                    .put("shortId", n.sid).put("fingerprint", useFp)
+                if (n.spx.isNotEmpty()) rs.put("spiderX", n.spx)
+                if (n.pqv.isNotEmpty()) rs.put("mldsa65Verify", n.pqv)
+                stream.put("realitySettings", rs)
             }
             n.security != "none" -> {
                 val t = JSONObject().put("serverName", sni).put("fingerprint", useFp)
@@ -950,10 +984,12 @@ object XrayEngine {
             // не влезает в один TCP-пакет, и ТСПУ на таких спотыкается
             // (Reality-ноды Триллера и Пантеры 09.11: линия чистая, а Xray из
             // 25–48 дозвонов открывал 3).
-            // МАСКИРОВКА ОТ ИИ: Reality — целым приветствием. Имя в нём чужое и
-            // разрешённое, резать нечего; а мелкие куски с паузами в начале потока —
-            // сами по себе приметы обходчика, их классификатор и выучит.
-            if (fragOn && !(antiMl && n.pbk.isNotEmpty())) sockopt.put("dialerProxy", FRAG_TAG)
+            // МАСКИРОВКА ОТ ИИ: лёгкий однопакетный Reality (517 Б) — целым приветствием.
+            // НО если сервер Reality требует постквантовый Chrome (1818 Б, два TCP-сегмента,
+            // useFp in HEAVY_FP — например Пантера Xray ≥ 26.9), без фрагментации ТСПУ глушит
+            // двухпакетное приветствие наглухо: такому обязательно режем tlshello 100–200 Б (как INCY).
+            val heavyReality = n.pbk.isNotEmpty() && useFp in ConfigBuilder.HEAVY_FP
+            if (fragOn && (!(antiMl && n.pbk.isNotEmpty()) || heavyReality)) sockopt.put("dialerProxy", FRAG_TAG)
         }
         if (reroll) sockopt.put("tcpUserTimeout", REROLL_MS)
         if (sockopt.length() > 0) stream.put("sockopt", sockopt)
@@ -1005,6 +1041,9 @@ object XrayEngine {
             .put("tag", "socks-in").put("listen", "127.0.0.1").put("port", SOCKS_PORT)
             .put("protocol", "socks")
             .put("settings", JSONObject().put("udp", true).put("auth", "noauth"))
+            .put("sniffing", JSONObject().put("enabled", true)
+                .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                .put("routeOnly", true))
 
         val outbounds = JSONArray()
             .put(proxy)

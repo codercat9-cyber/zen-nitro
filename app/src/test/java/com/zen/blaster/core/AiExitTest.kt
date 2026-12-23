@@ -41,43 +41,63 @@ class AiExitTest {
 
     @Test fun exitsAndRule() {
         ConfigBuilder.blockQuic = true
-        val cfg = ConfigBuilder.build(vless, geoRouting = true, ipv6 = false, vpnEnabled = true,
-            dpiEnabled = false, armor = true, viaXray = true, race = true,
-            aiExits = listOf(hy2, vless2, vless))
-        val o = outs(cfg)
-        // Не больше двух, свои теги, селектор над ними.
-        val a1 = o.first { it.optString("tag") == "ai-1" }
-        val a2 = o.first { it.optString("tag") == "ai-2" }
-        assertFalse(o.any { it.optString("tag") == "ai-3" })
-        assertEquals("hysteria2", a1.optString("type"))
-        assertEquals("hy2.example.com", a1.optString("server"))
-        // Имя сервера ядро разрешит само, когда выход понадобится.
-        assertTrue(a1.has("domain_resolver"))
-        assertEquals("vless", a2.optString("type"))
-        assertFalse("ai-выход не через щит", a2.has("detour"))
-        val sel = o.first { it.optString("tag") == ConfigBuilder.AI_EXIT }
-        assertEquals("selector", sel.optString("type"))
-        assertEquals("[\"ai-1\",\"ai-2\"]", sel.getJSONArray("outbounds").toString())
-        assertEquals(listOf("Bypass-hy2-LV", "USA LA"), ConfigBuilder.lastAiExits)
-        // Строка, по которой служба узнаёт, что выходы есть.
-        assertTrue(cfg.toString().contains("\"tag\":\"${ConfigBuilder.AI_EXIT}\""))
+        val vless3 = vless.copy(name = "DE Extra", addr = "203.0.113.20")
+        val oldPq = LightHello.pqNow
+        LightHello.pqNow = false
+        try {
+            val cfg = ConfigBuilder.build(vless, geoRouting = true, ipv6 = false, vpnEnabled = true,
+                dpiEnabled = false, armor = true, viaXray = true, race = true,
+                aiExits = listOf(hy2, vless2, vless3, vless),
+                aiPqKeys = setOf("${vless2.addr}:${vless2.port}"))
+            val o = outs(cfg)
+            // Не больше трёх, свои теги, селектор над ними.
+            val a1 = o.first { it.optString("tag") == "ai-1" }
+            val a2 = o.first { it.optString("tag") == "ai-2" }
+            val a3 = o.first { it.optString("tag") == "ai-3" }
+            assertFalse(o.any { it.optString("tag") == "ai-4" })
+            assertEquals("hysteria2", a1.optString("type"))
+            assertEquals("hy2.example.com", a1.optString("server"))
+            // ИИ-выход Hysteria2 на одном порту не получает server_ports/hop_interval.
+            assertEquals(443, a1.optInt("server_port"))
+            assertFalse(a1.has("server_ports"))
+            assertFalse(a1.has("hop_interval"))
+            // Имя сервера ядро разрешит само, когда выход понадобится.
+            assertTrue(a1.has("domain_resolver"))
+            assertEquals("vless", a2.optString("type"))
+            assertEquals("chrome", a2.getJSONObject("tls").getJSONObject("utls").getString("fingerprint"))
+            assertFalse("ai-выход не через щит", a2.has("detour"))
+            assertEquals("vless", a3.optString("type"))
+            // LightHello не откатывает chrome на PQ-выходе ai-2, даже когда основная нода не PQ.
+            val (afterLight, _) = LightHello.apply(cfg.toString(), allowHeavy = false)
+            val a2After = outs(JSONObject(afterLight)).first { it.optString("tag") == "ai-2" }
+            assertEquals("chrome", a2After.getJSONObject("tls").getJSONObject("utls").getString("fingerprint"))
+            val sel = o.first { it.optString("tag") == ConfigBuilder.AI_EXIT }
+            assertEquals("selector", sel.optString("type"))
+            assertEquals("[\"ai-1\",\"ai-2\",\"ai-3\"]", sel.getJSONArray("outbounds").toString())
+            assertEquals(listOf("Bypass-hy2-LV", "USA LA", "DE Extra"), ConfigBuilder.lastAiExits)
+            // Строка, по которой служба узнаёт, что выходы есть.
+            assertTrue(cfg.toString().contains("\"tag\":\"${ConfigBuilder.AI_EXIT}\""))
 
-        val r = rules(cfg)
-        val ai = r.indexOfFirst { it.optString("clash_mode") == ConfigBuilder.AI_MODE }
-        assertTrue(ai >= 0)
-        assertEquals(ConfigBuilder.AI_EXIT, r[ai].optString("outbound"))
-        val sfx = r[ai].getJSONArray("domain_suffix").toString()
-        assertTrue(sfx.contains("gemini.google.com"))
-        assertTrue(sfx.contains("aistudio.google.com"))
-        assertTrue(sfx.contains("generativelanguage.googleapis.com"))
-        // Среди выходов есть TCP-нода, QUIC режем — правило только для TCP.
-        assertEquals("tcp", r[ai].optString("network"))
-        // После отказа IPv6 (выходы — по IPv4) и до остальных правил человека.
-        val v6 = r.indexOfFirst { it.optInt("ip_version") == 6 }
-        assertTrue(v6 in 0 until ai)
-        // Режим google6 стоит раньше и ИИ-режим не перекрывает (режимы взаимоисключающие).
-        val g6 = r.indexOfFirst { it.optString("clash_mode") == ConfigBuilder.GOOGLE6_MODE }
-        assertTrue(g6 in 0 until ai)
+            val r = rules(cfg)
+            val ai = r.indexOfFirst { it.optString("clash_mode") == ConfigBuilder.AI_MODE }
+            assertTrue(ai >= 0)
+            assertEquals(ConfigBuilder.AI_EXIT, r[ai].optString("outbound"))
+            val sfx = r[ai].getJSONArray("domain_suffix").toString()
+            assertTrue(sfx.contains("gemini.google.com"))
+            assertTrue(sfx.contains("aistudio.google.com"))
+            assertTrue(sfx.contains("generativelanguage.googleapis.com"))
+            // Среди выходов есть TCP-нода, QUIC режем — правило только для TCP.
+            assertEquals("tcp", r[ai].optString("network"))
+            // После отказа IPv6 (выходы — по IPv4) и до остальных правил человека.
+            val v6 = r.indexOfFirst { it.optInt("ip_version") == 6 }
+            assertTrue(v6 in 0 until ai)
+            // Режим google6 стоит раньше и ИИ-режим не перекрывает (режимы взаимоисключающие).
+            val g6 = r.indexOfFirst { it.optString("clash_mode") == ConfigBuilder.GOOGLE6_MODE }
+            assertTrue(g6 in 0 until ai)
+        } finally {
+            LightHello.pqNow = oldPq
+            LightHello.pqTags = emptySet()
+        }
     }
 
     @Test fun proxyModeNoExits() {

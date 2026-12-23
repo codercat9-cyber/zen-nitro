@@ -140,7 +140,7 @@ object LineProbe {
             d["udp"] = q.code
             if (q.code.startsWith("EPERM")) return finish(selfFail(out))
             if (q.ok) return finish(Report(out, "UDP до сервера проходит: на вопрос о версии QUIC сервер ответил сам" +
-                (if (obfsPw.isNotEmpty()) " (через Salamander — пароль верный)" else "") + " за ${q.ms} мс. " +
+                (if (obfsPw.isNotEmpty()) " (обёртка Salamander прошла — auth/TLS ещё не проверены)" else "") + " за ${q.ms} мс. " +
                 "Линия живая — если туннель не встаёт, дело в ключе/пароле, имени (SNI) или перегрузке сервера", Kind.FLOW))
             val (tcpMs, tcpErr) = tcpTry(ip, 443, 4000)
             out += "2в TCP $ip:443 (сам хост): " + (tcpErr?.let { "${Hex.errno(it)} за $tcpMs мс" } ?: "есть за $tcpMs мс")

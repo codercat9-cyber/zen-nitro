@@ -55,4 +55,51 @@ class FakeIpTest {
             .getJSONObject("streamSettings").getJSONObject("sockopt")
         assertEquals(XrayEngine.REROLL_MS, so.getInt("tcpUserTimeout"))
     }
+
+    @Test fun karingStyleDnsAndAiModes() {
+        val oldDm = ConfigBuilder.dnsMode
+        val oldAr = ConfigBuilder.aiRoute
+        val oldFi = ConfigBuilder.fakeIp
+        try {
+            // 1. dnsMode = direct (без fakeip) -> dns.final = BOOT
+            ConfigBuilder.fakeIp = false
+            ConfigBuilder.dnsMode = "direct"
+            ConfigBuilder.aiRoute = "auto"
+            val directCfg = cfg()
+            assertEquals(SingBoxCompat.BOOT, directCfg.getJSONObject("dns").getString("final"))
+
+            // 2. dnsMode = fakeip -> dns.final = remote-dns и глобальный fakeip A-правило
+            ConfigBuilder.dnsMode = "fakeip"
+            val fakeCfg = cfg()
+            assertEquals("remote-dns", fakeCfg.getJSONObject("dns").getString("final"))
+            val fRules = fakeCfg.getJSONObject("dns").getJSONArray("rules").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            assertTrue(fRules.any { it.optString("server") == "fakeip" && !it.has("domain_suffix") })
+
+            // 3. aiRoute = direct -> AI_GOOGLE идёт напрямую в route.rules и без ai-exit
+            ConfigBuilder.dnsMode = "proxy"
+            ConfigBuilder.aiRoute = "direct"
+            val aiDir = cfg()
+            assertFalse(aiDir.toString().contains(ConfigBuilder.AI_EXIT))
+            val rDir = aiDir.getJSONObject("route").getJSONArray("rules").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            assertTrue(rDir.any { it.optString("outbound") == "direct" && it.optJSONArray("domain_suffix")?.toString()?.contains("gemini.google.com") == true })
+
+            // 4. aiRoute = fakeip -> AI_GOOGLE получает fakeip в DNS, но ai-exit и google6 выключены
+            ConfigBuilder.aiRoute = "fakeip"
+            val aiFk = cfg()
+            assertFalse(aiFk.toString().contains(ConfigBuilder.AI_EXIT))
+            assertFalse(aiFk.toString().contains("\"${ConfigBuilder.GOOGLE6_MODE}\""))
+            val dFk = aiFk.getJSONObject("dns").getJSONArray("rules").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            assertTrue(dFk.any { it.optString("server") == "fakeip" && it.optJSONArray("domain_suffix")?.toString()?.contains("gemini.google.com") == true })
+
+            // 5. aiRoute = current -> строго текущий сервер (нет ai-exit, нет google6, нет direct для AI_GOOGLE)
+            ConfigBuilder.aiRoute = "current"
+            val aiCur = cfg()
+            assertFalse(aiCur.toString().contains(ConfigBuilder.AI_EXIT))
+            assertFalse(aiCur.toString().contains("\"${ConfigBuilder.GOOGLE6_MODE}\""))
+        } finally {
+            ConfigBuilder.dnsMode = oldDm
+            ConfigBuilder.aiRoute = oldAr
+            ConfigBuilder.fakeIp = oldFi
+        }
+    }
 }

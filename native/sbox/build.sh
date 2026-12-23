@@ -11,7 +11,8 @@
 #     которая одна тянула 210 пакетов (61 → 50 МБ на ABI);
 #   • три ABI, что везёт Zen; API 24 = minSdk.
 set -euo pipefail
-VER=v1.14.6
+VER=v1.14.10
+VER=${ZEN_SBOX_VERSION:-$VER}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ZEN=$(cd "$HERE/../.." && pwd)
 WORK=${1:-$HOME/build/zen-sbox}
@@ -27,11 +28,15 @@ mkdir -p "$WORK"; cd "$WORK"
 SRC="sing-box-$VER"
 if [ ! -d "$SRC" ]; then
   git clone -q --depth 1 --branch $VER https://github.com/SagerNet/sing-box "$SRC"
-  # Патч обязателен: без него в ядро возвращается удалённая консоль с
-  # Tailscale. Не лёг на новую версию — стоп, а не тихая сборка без него.
-  git -C "$SRC" apply "$HERE/zen-noshell.patch" || { echo "⛔ zen-noshell.patch не ложится на $VER — обновите патч"; rm -rf "$SRC"; exit 1; }
 fi
 cd "$SRC"
+if [[ "$(git rev-parse HEAD)" != "$(git rev-parse "$VER^{commit}")" ]]; then
+  echo "Рабочая копия $SRC не соответствует $VER" >&2
+  exit 1
+fi
+if ! git apply --reverse --check "$HERE/zen-noshell.patch" 2>/dev/null; then
+  git apply "$HERE/zen-noshell.patch"
+fi
 go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12 github.com/sagernet/gomobile/cmd/gobind@v0.1.12
 PATH=$(go env GOPATH)/bin:$PATH
 gomobile init

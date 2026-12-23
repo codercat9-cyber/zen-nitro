@@ -156,6 +156,8 @@ class MainActivity : ComponentActivity() {
 
     // Раздельное туннелирование: РУ-сайты и РУ-приложения мимо туннеля.
     private val splitRu = mutableStateOf(false)
+    private val dnsModeState = mutableStateOf("proxy")
+    private val aiRouteState = mutableStateOf("auto")
     private val showAppPicker = mutableStateOf(false)
     private val showModesDlg = mutableStateOf(false)
     private val showJournal = mutableStateOf(false)
@@ -326,7 +328,7 @@ class MainActivity : ComponentActivity() {
     // подписках 31.10 склеила 22 ноды из 144 — слишком жадно).
     private fun serverKey(n: Node): String = listOf(
         n.type, n.transport, "${n.addr}:${n.port}", n.uuid, n.auth, n.password, n.method,
-        n.encryption, n.sni, n.pbk, n.sid, n.flow, n.path, n.host, n.serviceName, n.alpn,
+        n.encryption, n.sni, n.pbk, n.sid, n.spx, n.pqv, n.flow, n.path, n.host, n.serviceName, n.alpn,
         n.security, n.fp, n.obfs, n.obfsPw, n.mode, n.extra, n.fm, n.hopPorts, n.seed, n.headerType,
         n.alterId.toString(), n.insecure.toString(), n.cc
     ).joinToString("|")
@@ -472,6 +474,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        if (com.zen.blaster.core.Transfer.tryRestoreIfEmpty(this, prefs)) {
+            com.zen.blaster.core.Blackbox.note("📦 подписки и профили автоматически восстановлены из zen-auto-backup.json")
+        }
+        com.zen.blaster.core.Transfer.autoBackup(this, prefs)
         com.zen.blaster.core.MemTune.applyEnv(this)   // до первой загрузки libbox (Go читает env раз)
         setZenTheme(prefs.themeId)
         selected.intValue = prefs.selectedServer
@@ -488,6 +494,8 @@ class MainActivity : ComponentActivity() {
         titleFont.intValue = prefs.titleFont
         titleSize.intValue = prefs.titleSize
         splitRu.value = prefs.geoRouting
+        dnsModeState.value = prefs.dnsMode
+        aiRouteState.value = prefs.aiRoute
         useProxy.value = prefs.proxyMode
         tunMode.value = prefs.tunnelMode
         tunEngine.intValue = prefs.tunnelEngine
@@ -526,8 +534,9 @@ class MainActivity : ComponentActivity() {
             if (on && engine.intValue != 1) nodes.getOrNull(selected.intValue)?.let { n ->
                 if (pqAttemptFor == keyOf(n)) {
                     prefs.rememberPqNode(traitKey(n))
-                    log("🔑 «${n.name}» встала с полным Chrome — запомнил: этой ноде постквантовое приветствие сразу")
-                    com.zen.blaster.core.Blackbox.note("🔑 «${n.name}» встала только с постквантовым приветствием (сервер REALITY ≥ 26.9)")
+                    prefs.rememberPqSub(n.sub)
+                    log("🔑 «${n.name}» встала с полным Chrome — запомнил для ноды и подписки «${n.sub}»: постквантовое приветствие сразу")
+                    com.zen.blaster.core.Blackbox.note("🔑 «${n.name}» («${n.sub}») встала только с постквантовым приветствием (сервер REALITY ≥ 26.9)")
                 }
                 pqAttemptFor = ""
                 prefs.rememberCarrierWin(com.zen.blaster.core.NetInfo.carrierKey(this), traitKey(n))
@@ -796,7 +805,7 @@ class MainActivity : ComponentActivity() {
     // показывать РЕАЛЬНОЕ состояние туннеля, а не то, что осталось в памяти.
     override fun onResume() {
         super.onResume()
-        val on = if (engine.intValue == 1) prefs.awgRunning && vpnActive() else ZenVpnService.running
+        val on = if (engine.intValue == 1) prefs.awgRunning && vpnActive() else ZenVpnService.isConnected
         when {
             on && connState.intValue != 2 -> {
                 connState.intValue = 2
@@ -804,6 +813,9 @@ class MainActivity : ComponentActivity() {
                 if (Stats.server.value.isEmpty()) Stats.server.value =
                     if (engine.intValue == 1) awgProfiles.getOrNull(selectedAwg.intValue)?.name.orEmpty()
                     else nodes.getOrNull(selected.intValue)?.name.orEmpty()
+            }
+            !on && engine.intValue != 1 && (ZenVpnService.active || ZenVpnService.running) && !ZenVpnService.blocked -> {
+                if (connState.intValue == 2) connState.intValue = 1
             }
             // «Подключение…» не трогаем: туннель может как раз подниматься.
             !on && connState.intValue == 2 -> { connState.intValue = 0; Stats.reset() }
@@ -1796,7 +1808,7 @@ class MainActivity : ComponentActivity() {
             log("⚠️ Выбран Xray, но его бинарник недоступен — иду через sing-box")
         prefs.applyTuning()     // переключатели настроек — в ядра, до сборки конфига
         com.zen.blaster.core.LightHello.pqNow = n != null && (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) &&
-            (traitKey(n) in prefs.pqNodes() || pqAttemptFor == keyOf(n))
+            (n.pqv.isNotEmpty() || traitKey(n) in prefs.pqNodes() || n.sub in prefs.pqSubs() || pqAttemptFor == keyOf(n))
         if (com.zen.blaster.core.LightHello.pqNow) log(if (pqAttemptFor == keyOf(n!!)) "🔑 Пробую ту же ноду с полным Chrome (X25519MLKEM768)"
             else "🔑 Сервер «${n.name}» требует постквантовое приветствие (REALITY ≥ 26.9) — полный Chrome с X25519MLKEM768")
         // В гонке форма — под того, кого ждём первым; взял другой — служба
@@ -1893,7 +1905,7 @@ class MainActivity : ComponentActivity() {
         // по замеру (см. ConfigBuilder.AI_GOOGLE).
         val aiExitNodes = if (vpnOn) com.zen.blaster.core.NodeConfig.aiExits(this, prefs, n) else emptyList()
         if (aiExitNodes.isNotEmpty()) log("🤖 ИИ-выход наготове: " + aiExitNodes.joinToString(", ") { a ->
-            "«${a.name}» (Google видит ${prefs.googleExit(a.name)?.v4 ?: "?"})" } +
+            "«${a.name}» (Google видит ${prefs.googleExit(traitKey(a))?.v4?.ifEmpty { "?" } ?: "резерв"})" } +
             " — включу, если для Google выход «${n?.name}» окажется в России или другой стране без Gemini")
         val config = ConfigBuilder.build(
             n, prefs.geoRouting, prefs.ipv6, vpnOn, dpiOn, prefs.geoDir(), prefs.armor, viaXray,
@@ -1911,7 +1923,8 @@ class MainActivity : ComponentActivity() {
             localPass = if (prefs.localAuth) prefs.localPass else "",
             dohUrl = prefs.dnsUrl(), directDohUrl = prefs.preDnsUrl(), chainViaDpi = chainOn,
             race = race, xrayFirst = raceXFirst,
-            aiExits = aiExitNodes
+            aiExits = aiExitNodes,
+            aiPqKeys = com.zen.blaster.core.NodeConfig.aiPqKeys(prefs, aiExitNodes)
         ).toString()
         // Hysteria2 через Xray: заявленных скоростей Xray не берёт (у него свой
         // контроль перегрузки), отпечатка TLS у QUIC нет — и в журнале этого
@@ -1929,12 +1942,15 @@ class MainActivity : ComponentActivity() {
         // У группы провайдера конфиг его — нашей брони там нет, и врать о ней незачем.
         // Журнал называет то, что реально уходит в провод: отпечаток (edge —
         // приветствие в один пакет) и нарезку приветствия у Xray (выход frag).
+        val shownFp = if (shownXray) com.zen.blaster.core.XrayEngine.xrayFp(fp, n?.pbk?.isNotEmpty() == true) else ConfigBuilder.lastFingerprint
+        val heavyShown = n?.pbk?.isNotEmpty() == true && shownFp in ConfigBuilder.HEAVY_FP
         if (prefs.armor) log(
             if (hyViaXray) "🛡 Броня: шум перед рукопожатием (как у Amnezia)" + (if (prefs.ipv6) ", IPv6 вкл" else ", IPv6 off")
             else if (n?.raw?.isNotEmpty() == true && n?.wlLike() != true) "🛡 Броня группы: отпечаток → ${com.zen.blaster.core.XrayEngine.LIGHT_FP} (Chrome 120 без постквантового ключа)" + (if (prefs.fragOn) ", нарезка приветствия по 100–200 Б" else "")
             else if (n?.raw?.isNotEmpty() == true) "🛡 Белосписочная группа — конфиг провайдера как есть, приветствие целиком"
-            else "🛡 Броня: отпечаток ${if (shownXray) com.zen.blaster.core.XrayEngine.xrayFp(fp, n?.pbk?.isNotEmpty() == true) else ConfigBuilder.lastFingerprint}" +
+            else "🛡 Броня: отпечаток $shownFp" +
                 (if (shownXray && dpiOn && prefs.chainVpnViaDpi) ", через DPI-щит"
+                 else if (shownXray && heavyShown && prefs.fragOn) ", нарезка приветствия по 100–200 Б"
                  else if (shownXray && prefs.antiMl && n?.pbk?.isNotEmpty() == true) ", Reality целым приветствием (маскировка от ИИ)"
                  else if (shownXray && n?.wlLike() != true && prefs.fragOn) ", нарезка приветствия по 100–200 Б"
                  else if (shownXray && n?.wlLike() == true) ", приветствие целиком (имя разрешённое)" else "") +
@@ -1996,9 +2012,16 @@ class MainActivity : ComponentActivity() {
                 // съел 10.6 с из 20, ядру осталось девять, и рабочую ноду
                 // записали в «не отозвался». Пауза — не больше 12 с.
                 var paused = 0L
-                // В гонке рано сдаёмся, только если отказали ОБА ядра.
-                val doomed = { if (race) coreRejected && xrayRealCert
-                               else (coreRejected && canFallback && !viaXray) || (xrayRealCert && viaXray) }
+                val pqEligible = (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) &&
+                    !com.zen.blaster.core.LightHello.pqNow && pqTriedFor != keyOf(n)
+                // В гонке рано сдаёмся, если отказали ОБА ядра — либо если нода
+                // шла с лёгким (не-PQ) приветствием и хотя бы одно ядро уже
+                // получило отказ REALITY: тогда сразу перезапускаем с полным Chrome.
+                val doomed = {
+                    if (pqEligible && (coreRejected || xrayRealCert)) true
+                    else if (race) coreRejected && xrayRealCert
+                    else (coreRejected && canFallback && !viaXray) || (xrayRealCert && viaXray)
+                }
                 // Окно согласия VPN (первое подключение) — отсчёт стоит, до 5 мин.
                 // 09.12.2026 эмулятор: пока окно висело, сторож дважды записал «не
                 // поднялось ни через sing-box, ни через Xray» и начал заново.
@@ -2043,7 +2066,7 @@ class MainActivity : ComponentActivity() {
                 // (Xray ≥ 26.9) не узнаёт приветствие без X25519MLKEM768 — а оба наших
                 // лёгких (hellochrome_120, edge) без него. «ОБХОД № 11» 28.11 — ровно
                 // такой случай. Та же нода с полным Chrome различит: встала — запомним.
-                val pqTry = (deadKeys || coreRejected || (race && xrayRealCert)) && !com.zen.blaster.core.LightHello.pqNow &&
+                val pqTry = (deadKeys || coreRejected || xrayRealCert) && !com.zen.blaster.core.LightHello.pqNow &&
                     (n.pbk.isNotEmpty() || n.raw.isNotEmpty()) && pqTriedFor != keyOf(n)
                 if (pqTry) {
                     log("🔑 Сервер REALITY не узнал лёгкое приветствие — новые серверы (Xray ≥ 26.9) требуют " +
@@ -3004,6 +3027,41 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun setDnsMode(mode: String) {
+        if (dnsModeState.value == mode) return
+        dnsModeState.value = mode
+        prefs.dnsMode = mode
+        val label = when (mode) {
+            "direct" -> "Напрямую (DNS мимо туннеля)"
+            "fakeip" -> "Fake-IP (имя домена прямо на сервер)"
+            else -> "Текущий сервер (remote DNS через туннель)"
+        }
+        log("🧭 Режим DNS: $label")
+        if (connState.intValue != 0) {
+            log("🔄 Меняю режим DNS — переподключаюсь…")
+            stopTunnel()
+            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
+        }
+    }
+
+    private fun setAiRoute(mode: String) {
+        if (aiRouteState.value == mode) return
+        aiRouteState.value = mode
+        prefs.aiRoute = mode
+        val label = when (mode) {
+            "direct" -> "Напрямую (AI/Gemini мимо туннеля)"
+            "current" -> "Текущий сервер (строго через выбранную ноду)"
+            "fakeip" -> "Fake-IP (домен Gemini прямо на текущий сервер)"
+            else -> "Авто (IPv6 → ИИ-выход при RU)"
+        }
+        log("🤖 Маршрут ИИ/Gemini: $label")
+        if (connState.intValue != 0) {
+            log("🔄 Меняю маршрут ИИ — переподключаюсь…")
+            stopTunnel()
+            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
         }
     }
 
@@ -5609,6 +5667,17 @@ class MainActivity : ComponentActivity() {
             "IPv4 в Россию, хотя Cloudflare видит Европу. IPv6 того же сервера он часто видит честно. " +
             "Что Google думает о выходе, журнал пишет строкой 🔎.",
             color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp, bottom = 4.dp))
+        ChoiceRow("🧭 Режим DNS (как в Karing)", listOf(
+            "direct" to "Напрямую",
+            "proxy" to "Текущий сервер",
+            "fakeip" to "Fake-IP"
+        ), dnsModeState.value) { setDnsMode(it) }
+        ChoiceRow("🤖 Маршрут ИИ / Gemini", listOf(
+            "auto" to "Авто (спасение)",
+            "current" to "Текущий сервер",
+            "direct" to "Напрямую",
+            "fakeip" to "Fake-IP (домен)"
+        ), aiRouteState.value) { setAiRoute(it) }
         ToggleRow("🤖 ИИ-выход — Gemini и AI Studio через другую вашу ноду, которую Google пускает, если " +
             "выход текущей для Google — Россия (или другая запретная страна) и IPv6 не спасает. " +
             "Остальной трафик остаётся на выбранной ноде. Включается на лету, без переподключения",
@@ -6327,7 +6396,7 @@ class MainActivity : ComponentActivity() {
                     "tune" -> v.lowercase().takeIf { it in setOf("off", "advise", "auto") }?.let { prefs.autoTune = it; prefs.tuneMisses = 0 }
                     "adblock" -> b?.let { prefs.adBlock = it }
                     "brain" -> b?.let { prefs.smartWatch = it }
-                    "fakeip" -> b?.let { prefs.fakeIp = it }
+                    "fakeip" -> b?.let { prefs.fakeIp = it; dnsModeState.value = prefs.dnsMode }
                     "mem" -> v.toIntOrNull()?.takeIf { it == 0 || it in 32..1024 }?.let { prefs.memLimitMb = it }
                     "gc" -> v.lowercase().takeIf { it in setOf("eco", "normal", "fast") }?.let { prefs.gcMode = it }
                     "theme" -> ZEN_THEMES.firstOrNull { it.id == v.lowercase() }

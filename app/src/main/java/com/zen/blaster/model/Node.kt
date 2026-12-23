@@ -16,6 +16,8 @@ data class Node(
     val sni: String = "",
     val pbk: String = "",             // Reality public key
     val sid: String = "",             // Reality short id
+    val spx: String = "",             // Reality spiderX
+    val pqv: String = "",             // Reality mldsa65Verify (post-quantum signature verify)
     val flow: String = "",
     val transport: String = "tcp",    // tcp|ws|grpc|xhttp|http
     val path: String = "",
@@ -153,7 +155,7 @@ data class Node(
     fun toJson(): org.json.JSONObject = org.json.JSONObject()
         .put("type", type).put("name", name).put("addr", addr).put("port", port)
         .put("uuid", uuid).put("encryption", encryption).put("auth", auth).put("password", password).put("method", method)
-        .put("sni", sni).put("pbk", pbk).put("sid", sid).put("flow", flow)
+        .put("sni", sni).put("pbk", pbk).put("sid", sid).put("spx", spx).put("pqv", pqv).put("flow", flow)
         .put("transport", transport).put("path", path).put("host", host)
         .put("serviceName", serviceName).put("alpn", alpn).put("security", security)
         .put("fp", fp).put("obfs", obfs).put("obfsPw", obfsPw).put("cc", cc)
@@ -176,6 +178,7 @@ data class Node(
             auth = o.optString("auth"),
             password = o.optString("password"), method = o.optString("method"),
             sni = o.optString("sni"), pbk = o.optString("pbk"), sid = o.optString("sid"),
+            spx = o.optString("spx"), pqv = o.optString("pqv"),
             flow = o.optString("flow"), transport = o.optString("transport", "tcp"),
             path = o.optString("path"), host = o.optString("host"),
             serviceName = o.optString("serviceName"), alpn = o.optString("alpn"),

@@ -126,9 +126,9 @@ object Shaper {
         val kcp = tr in setOf("kcp", "mkcp", "quic")
         val x = viaXray && !kcp
         return Space(cls,
-            // Reality при маскировке от ИИ — целым (см. XrayEngine); у ноды со
-            // своей маской провайдера (fm) нарезка уже есть — вторую не кладём.
-            frag = x && !(antiMl && reality) && n.fm.isEmpty(),
+            // Reality при маскировке от ИИ — целым для лёгкого однопакетного приветствия,
+            // но для постквантового (userHeavy) нарезка разрешена; со своей маской fm вторую не кладём.
+            frag = x && (!(antiMl && reality) || (reality && userHeavy)) && n.fm.isEmpty(),
             reroll = x,
             mux = x && cls == "tls" && n.flow.isEmpty(),
             xmux = x && cls == "xhttp" && !n.extra.contains("xmux"),

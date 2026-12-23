@@ -64,10 +64,13 @@ object Resolver {
         "https://76.76.2.11/p0",                // ControlD
         "https://130.59.31.248/dns-query",      // Switch
         "https://149.112.112.112/dns-query",    // Quad9, второй адрес
-        "https://77.88.8.8/dns-query",          // Яндекс — жив внутри РФ
         "https://1.1.1.1/dns-query",
         "https://8.8.8.8/dns-query",
     )
+
+    // Серверы DoT (TLS:853) и TCP/53 — обход перехвата UDP/53 и ложных NXDOMAIN (НСДИ).
+    private val DOT_SERVERS = listOf("9.9.9.9", "149.112.112.112", "1.1.1.1", "8.8.8.8")
+    private val TCP_DNS_SERVERS = listOf("9.9.9.9", "1.1.1.1", "8.8.8.8")
 
     // Выбранный в настройках. Ставится из MainActivity при запуске и смене.
     @Volatile var preferred: String = ""
@@ -193,6 +196,8 @@ object Resolver {
         // у людей не откроются и разрешённые сайты.
         if (System.currentTimeMillis() < dohDeadUntil) {
             last?.let { return it to false }
+            dotResolve(host)?.let { return it to true }
+            tcpDnsResolve(host)?.let { return it to false }
             system(host)?.let { return it to false }
             return parallelDoh(host) to true
         }
@@ -209,6 +214,10 @@ object Resolver {
 
         // DoH быстро не ответил. Проверенный адрес с диска — сразу.
         last?.let { return it to false }
+
+        // DoT (853/TLS) и TCP/53 обходят перехват UDP/53 на узлах НСДИ (ложные NXDOMAIN).
+        dotResolve(host)?.let { return it to true }
+        tcpDnsResolve(host)?.let { return it to false }
 
         // Адреса на диске нет: кто первый — DoH или резолвер оператора.
         // Общий срок прежний: шесть секунд DoH, как и было до этой правки.
@@ -242,6 +251,76 @@ object Resolver {
             // invokeAny вернёт первый УСПЕШНЫЙ и снимет остальные.
             pool.invokeAny(tasks, 6, java.util.concurrent.TimeUnit.SECONDS)
         } catch (_: Throwable) { null } finally { pool.shutdownNow() }
+    }
+
+    // DoT (RFC 7858, порт 853/TLS) поверх защищённого сокета — обходит перехват UDP/53.
+    private fun dotResolve(host: String): String? {
+        val q = buildQuery(host)
+        val framed = ByteArray(q.size + 2)
+        framed[0] = ((q.size shr 8) and 0xFF).toByte()
+        framed[1] = (q.size and 0xFF).toByte()
+        System.arraycopy(q, 0, framed, 2, q.size)
+        val sf = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+        for (srv in DOT_SERVERS) {
+            try {
+                Bypass.socket().use { raw ->
+                    raw.connect(java.net.InetSocketAddress(srv, 853), 2500)
+                    raw.soTimeout = 2500
+                    (sf.createSocket(raw, srv, 853, true) as javax.net.ssl.SSLSocket).use { tls ->
+                        tls.startHandshake()
+                        val out = tls.outputStream
+                        out.write(framed); out.flush()
+                        val resp = readTcpDns(tls.inputStream)
+                        val ip = resp?.let { parseAnswer(it) }
+                        if (ip != null && !isServiceAddress(ip)) return ip
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        return null
+    }
+
+    // Обычный DNS по TCP/53 — не шифруется, но обходит UDP/53 injection НСДИ.
+    private fun tcpDnsResolve(host: String): String? {
+        val q = buildQuery(host)
+        val framed = ByteArray(q.size + 2)
+        framed[0] = ((q.size shr 8) and 0xFF).toByte()
+        framed[1] = (q.size and 0xFF).toByte()
+        System.arraycopy(q, 0, framed, 2, q.size)
+        for (srv in TCP_DNS_SERVERS) {
+            try {
+                Bypass.socket().use { sock ->
+                    sock.connect(java.net.InetSocketAddress(srv, 53), 2000)
+                    sock.soTimeout = 2000
+                    val out = sock.outputStream
+                    out.write(framed); out.flush()
+                    val resp = readTcpDns(sock.inputStream)
+                    val ip = resp?.let { parseAnswer(it) }
+                    if (ip != null && !isServiceAddress(ip)) return ip
+                }
+            } catch (_: Throwable) {}
+        }
+        return null
+    }
+
+    private fun readTcpDns(ins: java.io.InputStream): ByteArray? {
+        val lenBuf = ByteArray(2)
+        var got = 0
+        while (got < 2) {
+            val n = ins.read(lenBuf, got, 2 - got)
+            if (n <= 0) return null
+            got += n
+        }
+        val len = ((lenBuf[0].toInt() and 0xFF) shl 8) or (lenBuf[1].toInt() and 0xFF)
+        if (len < 12 || len > 4096) return null
+        val buf = ByteArray(len)
+        got = 0
+        while (got < len) {
+            val n = ins.read(buf, got, len - got)
+            if (n <= 0) return null
+            got += n
+        }
+        return buf
     }
 
     // Спросить один резолвер. Сначала по стандарту, потом по-гугловски.

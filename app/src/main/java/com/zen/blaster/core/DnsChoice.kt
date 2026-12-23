@@ -77,11 +77,11 @@ object DnsChoice {
             "тот же Google, второй адрес"),
     )
 
-    // Что предлагаем по умолчанию — НЕ первый в списке.
-    //
-    // Отдельная величина именно потому, что порядок в LIST заморожен: сменить
-    // умолчание, не трогая сохранённые у людей номера, иначе нельзя.
-    const val PREFERRED = 4          // Quad9
+    // Что предлагаем по умолчанию ДО туннеля — НЕ первый в списке (ТСПУ режет 1.1.1.1 и 8.8.8.8 снаружи).
+    const val PREFERRED = 4          // Quad9 (снаружи туннеля, мимо ТСПУ)
+    // ВНУТРИ зашифрованного туннеля ТСПУ запрос не видит, а Quad9 отвечает HTTP 403 Forbidden
+    // на VPN/WARP-выходах (104.28.x и датацентры) — внутри канала по умолчанию Cloudflare.
+    const val TUNNEL_PREFERRED = 0   // Cloudflare (внутри туннеля)
 
     // Резолверы для автоперебора, когда выбранный молчит. Сначала те, по
     // которым ТСПУ пока не бьёт, — гиганты в конце, как последняя надежда.
@@ -136,12 +136,23 @@ object DnsChoice {
         "common.dot.dns.yandex.net" to "77.88.8.8",
     )
 
+    fun isUnsafeForeignDnsUrl(url: String): Boolean {
+        val u = url.trim().lowercase()
+        if (u.isEmpty() || u == "local") return true
+        if (u.startsWith("udp://") || (!u.contains("://") && !u.startsWith("local"))) return true
+        return u.contains("77.88.8.") || u.contains("dns.yandex") ||
+            u.contains("yandex.net") || u.contains("yandex.ru") ||
+            u.contains("dns.sber") || u.contains("dns.vk") ||
+            u.contains("nsdi") || u.contains("msk-ix") || u.contains("spb-ix")
+    }
+
     fun autoUrl(): String {
         val raw = fromSub.trim()
-        if (raw.isEmpty()) return LIST[PREFERRED].url
+        if (raw.isEmpty() || isUnsafeForeignDnsUrl(raw)) return LIST[TUNNEL_PREFERRED].url
         val host = raw.removePrefix("https://").substringBefore('/')
-        val ip = BY_NAME[host.lowercase()] ?: return raw
-        return raw.replaceFirst(host, ip)
+        val ip = BY_NAME[host.lowercase()] ?: return if (raw.startsWith("https://") || raw.startsWith("tls://") || raw.startsWith("quic://") || raw.startsWith("h3://") || raw.startsWith("tcp://")) raw else LIST[TUNNEL_PREFERRED].url
+        val resolved = raw.replaceFirst(host, ip)
+        return if (isUnsafeForeignDnsUrl(resolved)) LIST[TUNNEL_PREFERRED].url else resolved
     }
 
     // ------------------------------------------------------------------
@@ -174,11 +185,11 @@ object DnsChoice {
     // чего заблокированный сайт не откроется даже через VPN. Так было до
     // 1 октября 2026 — у самого оператора «Системный» и стоял.
     fun tunnelUrl(i: Int, custom: String): String =
-        if (i == SYSTEM) LIST[PREFERRED].url else url(i, custom)
+        if (i == SYSTEM) LIST[TUNNEL_PREFERRED].url else url(i, custom)
 
     // Как назвать резолвер туннеля человеку — с учётом подмены выше.
     fun tunnelName(i: Int, custom: String): String =
-        if (i == SYSTEM) "${LIST[PREFERRED].name} (системный — только до туннеля)"
+        if (i == SYSTEM) "${LIST[TUNNEL_PREFERRED].name} (системный — только до туннеля)"
         else name(i, custom)
 
     // Чем разрешать адрес ноды, пока туннеля ещё нет.
@@ -201,7 +212,7 @@ object DnsChoice {
     fun name(i: Int, custom: String): String = when {
         i == SYSTEM -> "Системный"
         i == AUTO ->
-            if (fromSub.isEmpty()) "Авто (подписка молчит → ${LIST[PREFERRED].name})"
+            if (fromSub.isEmpty()) "Авто (${LIST[TUNNEL_PREFERRED].name} в туннеле · ${LIST[PREFERRED].name} до туннеля)"
             else "Авто: " + autoUrl().removePrefix("https://").substringBefore('/')
         i == CUSTOM || i >= LIST.size ->
             custom.trim().ifEmpty { LIST[0].name }.removePrefix("https://").substringBefore('/')

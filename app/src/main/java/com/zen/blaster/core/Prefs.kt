@@ -135,6 +135,8 @@ class Prefs(context: Context) {
         XrayEngine.antiMl = antiMl
         ConfigBuilder.adBlock = adBlock
         ConfigBuilder.fakeIp = fakeIp
+        ConfigBuilder.dnsMode = dnsMode
+        ConfigBuilder.aiRoute = aiRoute
         ConfigBuilder.userBlock = lines(routeBlock)
         ConfigBuilder.userProxy = lines(routeProxy)
         ConfigBuilder.userDirect = lines(routeDirect)
@@ -162,7 +164,27 @@ class Prefs(context: Context) {
     // когда DNS через туннель медленный (редкие имена — 180 мс). См. ConfigBuilder.fakeIp.
     var fakeIp: Boolean
         get() = sp.getBoolean("fakeIp", false)
-        set(v) = sp.edit().putBoolean("fakeIp", v).apply()
+        set(v) {
+            val e = sp.edit().putBoolean("fakeIp", v)
+            val cur = sp.getString("dnsMode", "") ?: ""
+            if (v) e.putString("dnsMode", "fakeip")
+            else if (cur == "fakeip") e.putString("dnsMode", "proxy")
+            e.apply()
+        }
+    // Режим DNS как в Karing: direct (напрямую мимо туннеля) | proxy (через текущий сервер) | fakeip (имя домена на сервер).
+    var dnsMode: String
+        get() = sp.getString("dnsMode", if (sp.getBoolean("fakeIp", false)) "fakeip" else "proxy") ?: "proxy"
+        set(v) {
+            val m = if (v in setOf("direct", "proxy", "fakeip")) v else "proxy"
+            sp.edit().putString("dnsMode", m).putBoolean("fakeIp", m == "fakeip").apply()
+        }
+    // Режим ИИ/Gemini: auto (автоспасение через ai-exit/google6) | current (строго текущий сервер) | direct (напрямую) | fakeip (домен Fake-IP на текущий сервер).
+    var aiRoute: String
+        get() = sp.getString("aiRoute", "auto") ?: "auto"
+        set(v) {
+            val m = if (v in setOf("auto", "current", "direct", "fakeip")) v else "auto"
+            sp.edit().putString("aiRoute", m).apply()
+        }
     var adBlock: Boolean
         get() = sp.getBoolean("adBlock", true)
         set(v) = sp.edit().putBoolean("adBlock", v).apply()
@@ -459,6 +481,7 @@ class Prefs(context: Context) {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
         sp.edit().putString("awg", arr.toString()).apply()
+        Transfer.autoBackup(ctx, this)
     }
 
     fun addAwgProfile(p: com.zen.blaster.model.AwgProfile) =
@@ -564,6 +587,7 @@ class Prefs(context: Context) {
             if (label.isNullOrBlank()) { o.remove(name); k.remove(name) }
             else { o.put(name, label.trim().take(24)); if (key.isNotEmpty()) k.put(name, key) }
             sp.edit().putString("nodeLabels", o.toString()).putString("nodeLabelKeys", k.toString()).apply()
+            Transfer.autoBackup(ctx, this)
         } catch (_: Throwable) {}
     }
 
@@ -622,11 +646,15 @@ class Prefs(context: Context) {
     fun manualLinks(): List<String> =
         sp.getStringSet("manualLinks", emptySet())?.toList()?.sorted() ?: emptyList()
 
-    fun addManualLink(link: String) =
+    fun addManualLink(link: String) {
         sp.edit().putStringSet("manualLinks", manualLinks().toMutableSet().apply { add(link) }).apply()
+        Transfer.autoBackup(ctx, this)
+    }
 
-    fun removeManualLink(link: String) =
+    fun removeManualLink(link: String) {
         sp.edit().putStringSet("manualLinks", manualLinks().toMutableSet().apply { remove(link) }).apply()
+        Transfer.autoBackup(ctx, this)
+    }
 
     // ----------------------------------------- аварийный (белосписочный) арсенал
     //
@@ -636,11 +664,15 @@ class Prefs(context: Context) {
     fun wlLinks(): List<String> =
         sp.getStringSet("wlLinks", emptySet())?.toList()?.sorted() ?: emptyList()
 
-    fun addWlLink(link: String) =
+    fun addWlLink(link: String) {
         sp.edit().putStringSet("wlLinks", wlLinks().toMutableSet().apply { add(link) }).apply()
+        Transfer.autoBackup(ctx, this)
+    }
 
-    fun removeWlLink(link: String) =
+    fun removeWlLink(link: String) {
         sp.edit().putStringSet("wlLinks", wlLinks().toMutableSet().apply { remove(link) }).apply()
+        Transfer.autoBackup(ctx, this)
+    }
 
     // ------------------------------------------------- режим белых списков
     //
@@ -706,8 +738,16 @@ class Prefs(context: Context) {
     // выбрал резолвер руками — остаётся на своём, умолчание трогает только
     // тех, кто ни разу не заходил в настройки.
     var dnsProvider: Int
-        get() = sp.getInt("dnsProv", DnsChoice.PREFERRED)
-        set(v) = sp.edit().putInt("dnsProv", v).apply()
+        get() {
+            if (!sp.getBoolean("dnsMigrated406", false)) {
+                val cur = sp.getInt("dnsProv", DnsChoice.AUTO)
+                val next = if (!sp.contains("dnsProv") || cur == DnsChoice.PREFERRED) DnsChoice.AUTO else cur
+                sp.edit().putInt("dnsProv", next).putBoolean("dnsMigrated406", true).apply()
+                return next
+            }
+            return sp.getInt("dnsProv", DnsChoice.AUTO)
+        }
+        set(v) = sp.edit().putInt("dnsProv", v).putBoolean("dnsMigrated406", true).apply()
 
     var dnsCustom: String
         get() = sp.getString("dnsCustom", "") ?: ""
@@ -763,6 +803,36 @@ class Prefs(context: Context) {
         val cur = pqNodes()
         if (key in cur) return
         sp.edit().putString("pqNodes", (cur + key).toList().takeLast(500).joinToString("\n")).apply()
+    }
+
+    fun pqSubs(): Set<String> =
+        (sp.getString("pqSubs", "") ?: "").split("\n").filter { it.isNotEmpty() }.toSet()
+
+    fun rememberPqSub(sub: String) {
+        val s = sub.trim()
+        if (s.isEmpty() || s == "Свои ссылки" || s == "Аварийные") return
+        val cur = pqSubs()
+        if (s in cur) return
+        sp.edit().putString("pqSubs", (cur + s).toList().takeLast(100).joinToString("\n")).apply()
+    }
+
+    // Ключи (addr:port) ИИ-выходов, которые не ответили в sing-box pickAi() —
+    // уводим их в конец очереди, чтобы рабочие VLESS (напр. DE4) сразу шли в ai-1.
+    fun aiBoxBad(): Set<String> =
+        (sp.getString("aiBoxBad", "") ?: "").split("\n").filter { it.isNotEmpty() }.toSet()
+
+    fun rememberAiBoxBad(key: String) {
+        if (key.isEmpty()) return
+        val cur = aiBoxBad()
+        if (key in cur) return
+        sp.edit().putString("aiBoxBad", (cur + key).toList().takeLast(100).joinToString("\n")).apply()
+    }
+
+    fun clearAiBoxBad(key: String) {
+        if (key.isEmpty()) return
+        val cur = aiBoxBad()
+        if (key !in cur) return
+        sp.edit().putString("aiBoxBad", (cur - key).joinToString("\n")).apply()
     }
 
     fun forgetXrayNode(key: String) {
@@ -1130,6 +1200,7 @@ class Prefs(context: Context) {
         val arr = JSONArray()
         list.forEach { arr.put(JSONObject().put("name", it.name).put("url", it.url)) }
         sp.edit().putString("subs", arr.toString()).apply()
+        Transfer.autoBackup(ctx, this)
     }
 
     // Имя подписки — по умолчанию адрес сервера, и у одного провайдера их

@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -97,11 +99,15 @@
         <service
             android:name=".vpn.ZenVpnService"
             android:exported="false"
+            android:stopWithTask="false"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="systemExempted">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="true" />
         </service>
 
         <!-- Ядро Amnezia (AWG 1.5/2.0) в своём процессе: libwg.so и libbox.so
@@ -113,17 +119,22 @@
         <service
             android:name=".vpn.DpiService"
             android:exported="false"
+            android:stopWithTask="false"
             android:process=":dpi" />
 
         <service
             android:name=".vpn.ZenAwgService"
             android:exported="false"
+            android:stopWithTask="false"
             android:process=":awg"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="systemExempted">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="true" />
         </service>
 
         <!-- Запасное ядро AmneziaWG старой ветки (AWG 1.x). Своё ядро на Go —
@@ -131,12 +142,16 @@
         <service
             android:name=".vpn.ZenAwgLegacyService"
             android:exported="false"
+            android:stopWithTask="false"
             android:process=":awg1"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="systemExempted">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="true" />
         </service>
 
         <!-- Плитка быстрых настроек: включение туннеля прямо из шторки. -->

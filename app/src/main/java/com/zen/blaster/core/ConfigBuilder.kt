@@ -66,13 +66,22 @@ object ConfigBuilder {
     // IPv6 не спасает. Остальной трафик режим не трогает.
     const val AI_MODE = "ai"
     const val AI_EXIT = "ai-exit"
-    // Имена нод ai-1, ai-2 последней сборки — служба пишет их в журнал.
+    // Имена нод ai-1, ai-2 последней сборки — служба пишет их в журнал, ключи (addr:port) — для googleExit.
     @Volatile var lastAiExits: List<String> = emptyList(); private set
+    @Volatile var lastAiExitKeys: List<String> = emptyList(); private set
     val AI_GOOGLE = listOf("gemini.google.com", "gemini.google", "bard.google.com",
         "aistudio.google.com", "makersuite.google.com", "generativelanguage.googleapis.com",
         "alkalimakersuite-pa.clients6.google.com", "robinfrontend-pa.googleapis.com",
         "aisandbox-pa.googleapis.com", "notebooklm.google.com", "notebooklm.google",
-        "labs.google", "ai.google.dev", "deepmind.google")
+        "labs.google", "ai.google.dev", "deepmind.google",
+        "accounts.google.com", "oauth2.googleapis.com", "clients6.google.com",
+        "clients4.google.com", "waa-pa.clients6.google.com", "ogads-pa.clients6.google.com",
+        "assistant-s3-pa.googleapis.com", "speechs3proto2-pa.googleapis.com",
+        "geller-pa.googleapis.com", "proactivebackend-pa.googleapis.com",
+        "signaler-pa.googleapis.com", "peoplestack-pa.googleapis.com",
+        "content-push.googleapis.com", "footprints-pa.googleapis.com",
+        "taskassist-pa.googleapis.com",
+        "gemini.gstatic.com", "lh3.googleusercontent.com", "play.googleapis.com")
     // Замерные адреса Google — только IPv4 и только IPv6. Их режим не трогает
     // никогда: по ним служба и меряет, как Google видит каждый из адресов.
     val GOOGLE_PROBE = listOf("ipv4.google.com", "ipv6.google.com")
@@ -129,6 +138,10 @@ object ConfigBuilder {
     @Volatile var antiMl = true
     @Volatile var adBlock = true
     @Volatile var fakeIp = false
+    // Режим DNS как в Karing: direct (мимо туннеля) | proxy (через текущий сервер) | fakeip (домен на сервер).
+    @Volatile var dnsMode: String = "proxy"
+    // Режим ИИ/Gemini: auto | current | direct | fakeip.
+    @Volatile var aiRoute: String = "auto"
     @Volatile var userBlock: List<String> = emptyList()
     @Volatile var userProxy: List<String> = emptyList()
     @Volatile var userDirect: List<String> = emptyList()
@@ -191,7 +204,9 @@ object ConfigBuilder {
         race: Boolean = false,
         xrayFirst: Boolean = true,  // кого ждать первым (селектор до замера)
         // ИИ-выход: ноды, которые Google пускает (см. AI_GOOGLE). Пусто — нет.
-        aiExits: List<Node> = emptyList()
+        aiExits: List<Node> = emptyList(),
+        // Ключи addr:port среди aiExits, которым нужен полный Chrome (PQ Reality).
+        aiPqKeys: Set<String> = emptySet()
     ): JSONObject {
         // Включённый IPv6 — это «можно и IPv6», а не «только IPv6». Здесь
         // стояло ipv6_only: DNS отдавал одни AAAA-записи, и каждый сайт без
@@ -224,7 +239,8 @@ object ConfigBuilder {
                 .put("interrupt_exist_connections", true))
             outbounds.put(JSONObject()
                 .put("type", "socks").put("tag", RACE_XRAY)
-                .put("server", "127.0.0.1").put("server_port", 10809))
+                .put("server", "127.0.0.1").put("server_port", 10809)
+                .put("inet4_bind_address", "127.0.0.1"))
             outbounds.put(buildOutbound(n!!, ds, chainViaDpi = chainViaDpi, armor = armor, fp = fp,
                 frontDomain = frontDomain, hyDown = hyDown, hyUp = hyUp,
                 slowLink = slowLink).put("tag", RACE_BOX))
@@ -232,20 +248,27 @@ object ConfigBuilder {
             // Ноду поднимает Xray, sing-box просто отдаёт ему трафик через SOCKS.
             outbounds.put(JSONObject()
                 .put("type", "socks").put("tag", "proxy")
-                .put("server", "127.0.0.1").put("server_port", 10809))
+                .put("server", "127.0.0.1").put("server_port", 10809)
+                .put("inet4_bind_address", "127.0.0.1"))
         } else if (useVpn) {
             outbounds.put(buildOutbound(n!!, ds, chainViaDpi = chainViaDpi, armor = armor, fp = fp,
                 frontDomain = frontDomain, hyDown = hyDown, hyUp = hyUp,
                 slowLink = slowLink))
         }
-        // ИИ-выход: свои выходы ai-1/ai-2 и селектор над ними. Без режима
-        // AI_MODE в них не идёт ничего — и ядро к ним не дозванивается.
-        val ai = if (useVpn && !proxyMode) aiExits.take(2) else emptyList()
+        // ИИ-выход: свои выходы ai-1..ai-3 и селектор над ними. Только в режиме
+        // aiRoute == "auto". Без режима AI_MODE в них не идёт ничего.
+        val ai = if (useVpn && !proxyMode && aiRoute == "auto") aiExits.take(3) else emptyList()
         lastAiExits = ai.map { it.name }
+        lastAiExitKeys = ai.map { NodeConfig.traitKey(it) }
+        val aiPqSet = mutableSetOf<String>()
         ai.forEachIndexed { i, a ->
+            val tag = "ai-${i + 1}"
+            val needPq = a.pqv.isNotEmpty() || NodeConfig.traitKey(a) in aiPqKeys
+            if (needPq) aiPqSet += tag
             outbounds.put(buildOutbound(a, ds, chainViaDpi = false, armor = armor, fp = fp,
-                slowLink = slowLink).put("tag", "ai-${i + 1}"))
+                slowLink = slowLink, aiExit = true, forcePq = needPq).put("tag", tag))
         }
+        LightHello.pqTags = aiPqSet
         if (ai.isNotEmpty()) outbounds.put(JSONObject()
             .put("type", "selector").put("tag", AI_EXIT)
             .put("outbounds", JSONArray(ai.indices.map { "ai-${it + 1}" }))
@@ -254,7 +277,8 @@ object ConfigBuilder {
             // SOCKS до локального ByeDPI.
             outbounds.put(JSONObject()
                 .put("type", "socks").put("tag", "dpi-socks")
-                .put("server", "127.0.0.1").put("server_port", ByeDpi.PORT))
+                .put("server", "127.0.0.1").put("server_port", ByeDpi.PORT)
+                .put("inet4_bind_address", "127.0.0.1"))
         }
         outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
 
@@ -276,6 +300,9 @@ object ConfigBuilder {
         // Напрямую» у INCY). Блок — первым, раньше даже Google через IPv6:
         // что человек запретил, не открывается ни в каком режиме.
         userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
+        // Явный выбор маршрута ИИ/Gemini (как в Karing): напрямую мимо туннеля.
+        if (useVpn && !proxyMode && aiRoute == "direct")
+            rules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE)).put("outbound", "direct"))
         // GOOGLE ЧЕРЕЗ IPv6 ВЫХОДА — только в режиме ядра GOOGLE6_MODE (см.
         // GOOGLE). Стоит ДО отказа IPv6: приложение, получившее от нашего DNS
         // одни AAAA, идёт по IPv6, и его нельзя отбить. Имя (Fake-IP, прокси)
@@ -284,13 +311,17 @@ object ConfigBuilder {
         // отбивается ниже, сюда не берём: Google тут же идёт по TCP — уже
         // через IPv6.
         if (useVpn) {
+            rules.put(JSONObject().put("domain", JSONArray().put("ipv4.google.com"))
+                .put("action", "resolve").put("server", "remote-dns").put("strategy", "ipv4_only"))
             rules.put(JSONObject().put("domain", JSONArray(GOOGLE_PROBE)).put("outbound", finalTag))
-            fun google6() = JSONObject().put("clash_mode", GOOGLE6_MODE)
-                .put("domain_suffix", JSONArray(GOOGLE))
-                .also { if (blockQuic && n != null && !n.quic()) it.put("network", "tcp") }
-            rules.put(google6().put("action", "resolve").put("server", "remote-dns")
-                .put("strategy", "prefer_ipv6"))
-            rules.put(google6().put("outbound", finalTag))
+            if (aiRoute == "auto") {
+                fun google6() = JSONObject().put("clash_mode", GOOGLE6_MODE)
+                    .put("domain_suffix", JSONArray(GOOGLE))
+                    .also { if (blockQuic && n != null && !n.quic()) it.put("network", "tcp") }
+                rules.put(google6().put("action", "resolve").put("server", "remote-dns")
+                    .put("strategy", "prefer_ipv6"))
+                rules.put(google6().put("outbound", finalTag))
+            }
         }
         // IPv6 ВЫКЛЮЧЕН — ЗНАЧИТ ОТКАЗ СРАЗУ, А НЕ ЧЕРЕЗ НОДУ.
         //
@@ -301,6 +332,9 @@ object ConfigBuilder {
         // unreachable» и «i/o timeout» до адресов Google. Адреса IPv6
         // приложения берут мимо нашего DNS (свой DoH, частный DNS системы).
         // Отказ сразу (RST / ICMP unreachable) — и они без паузы идут по IPv4.
+        // Защищаем DoT (TCP/853) через туннель: защита от перехвата/блокировки DNS.
+        if (useVpn && !proxyMode)
+            rules.put(JSONObject().put("network", "tcp").put("port", 853).put("outbound", finalTag))
         if (ds == "ipv4_only")
             rules.put(JSONObject().put("ip_version", 6).put("action", "reject"))
         // ИИ-выход (режим AI_MODE): нейросети Google — через ноду, которую Google
@@ -375,7 +409,9 @@ object ConfigBuilder {
         // туннеля — туннеля просто нет. Здесь стоял тот же адрес, что и для
         // туннеля, и при «Авто» это был 1.1.1.1 напрямую: ровно то, что ТСПУ
         // режет первым. В режиме щита без VPN имена не разрешались вовсе.
-        val mainDns = if (useVpn) dohUrl else directDohUrl
+        val mainDns = if (useVpn) {
+            if (DnsChoice.isUnsafeForeignDnsUrl(dohUrl)) DnsChoice.LIST[DnsChoice.PREFERRED].url else dohUrl
+        } else directDohUrl
         val dnsRules = JSONArray()
         // Домен самого VPN-сервера резолвим МИМО прокси — иначе замкнутый круг:
         // чтобы поднять прокси, нужен DNS, а DNS ходит через этот же прокси.
@@ -454,6 +490,7 @@ object ConfigBuilder {
         // выдаём новые подставные только при включённом Fake-IP: 25.11, через сутки
         // после выключения, Telegram и Facebook ещё стучались на запомненные
         // 198.18.x, и ядро без карты рвало их («missing fakeip record»).
+        val useFakeIp = fakeIp || dnsMode == "fakeip"
         val tunDns = useVpn && !proxyMode
         if (tunDns) {
             // Google через IPv6 выхода (режим GOOGLE6_MODE): на имена Google
@@ -464,25 +501,36 @@ object ConfigBuilder {
             // ipv4.google.com (эмулятор: «no such host»). А приложение,
             // получившее настоящий IPv4, ушло бы мимо режима — resolve
             // работает только с именем.
-            dnsRules.put(JSONObject().put("clash_mode", GOOGLE6_MODE)
+            if (aiRoute == "auto") dnsRules.put(JSONObject().put("clash_mode", GOOGLE6_MODE)
                 .put("domain_suffix", JSONArray(GOOGLE)).put("query_type", JSONArray().put("A"))
                 .put("server", "fakeip").put("rewrite_ttl", 1))
+            if (ai.isNotEmpty() || aiRoute == "fakeip") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
+                .put("query_type", JSONArray().put("A"))
+                .put("server", "fakeip").put("rewrite_ttl", 1))
+            if (aiRoute == "direct") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
+                .put("server", if (directDohUrl == "local") "local" else SingBoxCompat.BOOT))
+            if (ds == "ipv4_only")
+                dnsRules.put(JSONObject().put("query_type", JSONArray().put("AAAA"))
+                    .put("action", "predefined").put("rcode", "NOERROR"))
             dnsRules.put(JSONObject().put("domain_suffix",
-                JSONArray(listOf(".local", ".lan", ".home.arpa", ".internal", ".localdomain")))
+                JSONArray(listOf(".local", ".lan", ".home.arpa", ".internal", ".localdomain", ".ts.net")))
                 .put("server", SingBoxCompat.SYS))
-            if (fakeIp) dnsRules.put(JSONObject().put("query_type", JSONArray().put("A"))
+            if (useFakeIp) dnsRules.put(JSONObject().put("query_type", JSONArray().put("A"))
                 .put("server", "fakeip").put("rewrite_ttl", 1))
             servers.put(JSONObject().put("tag", "fakeip").put("type", "fakeip")
                 .put("inet4_range", "198.18.0.0/15").put("inet6_range", "fc00::/18"))
             if (!servers.toString().contains("\"${SingBoxCompat.SYS}\""))
                 servers.put(JSONObject().put("tag", SingBoxCompat.SYS).put("type", "local"))
+        } else if (ds == "ipv4_only") {
+            dnsRules.put(JSONObject().put("query_type", JSONArray().put("AAAA"))
+                .put("action", "predefined").put("rcode", "NOERROR"))
         }
         if (SingBoxCompat.needsSys(servers) && !servers.toString().contains("\"tag\":\"${SingBoxCompat.SYS}\""))
             servers.put(JSONObject().put("tag", SingBoxCompat.SYS).put("type", "local"))
         val dns = JSONObject()
             .put("servers", servers)
             .put("rules", dnsRules)
-            .put("final", "remote-dns")
+            .put("final", if (dnsMode == "direct" && !useFakeIp) SingBoxCompat.BOOT else "remote-dns")
             .put("strategy", ds)
 
         // ---- TUN ----
@@ -668,7 +716,9 @@ object ConfigBuilder {
                               armor: Boolean = false, fp: String = "",
                               frontDomain: String = "",
                               hyDown: Int = 0, hyUp: Int = 0,
-                              slowLink: Boolean = false): JSONObject {
+                              slowLink: Boolean = false,
+                              aiExit: Boolean = false,
+                              forcePq: Boolean = false): JSONObject {
         val out = JSONObject().put("tag", "proxy").put("server", n.addr).put("server_port", n.port)
         // KEEPALIVE ДО СЕРВЕРА: 30 с простоя, дальше каждые 15 с. У sing-box
         // по умолчанию 5 минут — а NAT оператора забывает простаивающее
@@ -707,8 +757,8 @@ object ConfigBuilder {
                     val useFp = (if (armor && fp.isNotEmpty()) fp else n.fp.ifEmpty { "edge" })
                         // «android» (OkHttp, Android 11) не умеет TLS 1.3 — Reality с ним не встанет.
                         .let { if (n.pbk.isNotEmpty() && it == "android") "edge" else it }
-                        // Сервер REALITY ≥ 26.9 пускает только с постквантовым ключом (LightHello.pqNow).
-                        .let { if (n.pbk.isNotEmpty() && LightHello.pqNow) "chrome" else it }
+                        // Сервер REALITY ≥ 26.9 пускает только с постквантовым ключом (LightHello.pqNow, mldsa65Verify или forcePq для ai-*).
+                        .let { if (n.pbk.isNotEmpty() && (LightHello.pqNow || n.pqv.isNotEmpty() || forcePq)) "chrome" else it }
                     val front = frontable(n, frontDomain)
                     val sni = if (front) frontDomain
                               else n.sni.ifEmpty { if (n.host.isNotEmpty()) n.host else n.addr }
@@ -789,23 +839,30 @@ object ConfigBuilder {
                 //
                 // Интервал случайный (10–25 с): ровный шаг — тоже примета. На
                 // медленной сети первые пакеты после прыжка дороже — реже.
-                val ranges = n.hopPorts.split(",").mapNotNull { r ->
-                    val t = r.trim()
-                    when {
-                        t.contains('-') -> {
-                            val a = t.substringBefore('-').trim().toIntOrNull()
-                            val b = t.substringAfter('-').trim().toIntOrNull()
-                            if (a != null && b != null) "$a:$b" else null
+                // Для вспомогательного ИИ-выхода (ai-*) на одиночном порту оставляем
+                // чистый server_port: часть серверов Hysteria2 (напр. #Обход-hysteria-AT)
+                // в sing-box молчит при server_ports ["443:443"] + hop_interval.
+                if (aiExit && n.hopPorts.isBlank()) {
+                    out.put("server_port", n.port)
+                } else {
+                    val ranges = n.hopPorts.split(",").mapNotNull { r ->
+                        val t = r.trim()
+                        when {
+                            t.contains('-') -> {
+                                val a = t.substringBefore('-').trim().toIntOrNull()
+                                val b = t.substringAfter('-').trim().toIntOrNull()
+                                if (a != null && b != null) "$a:$b" else null
+                            }
+                            t.toIntOrNull() != null -> "$t:$t"
+                            else -> null
                         }
-                        t.toIntOrNull() != null -> "$t:$t"
-                        else -> null
-                    }
-                }.ifEmpty { listOf("${n.port}:${n.port}") }
-                // server_port и server_ports вместе ядро не принимает.
-                out.remove("server_port")
-                out.put("server_ports", JSONArray(ranges))
-                out.put("hop_interval", if (slowLink) "40s" else "10s")
-                out.put("hop_interval_max", if (slowLink) "90s" else "25s")
+                    }.ifEmpty { listOf("${n.port}:${n.port}") }
+                    // server_port и server_ports вместе ядро не принимает.
+                    out.remove("server_port")
+                    out.put("server_ports", JSONArray(ranges))
+                    out.put("hop_interval", if (slowLink) "40s" else "10s")
+                    out.put("hop_interval_max", if (slowLink) "90s" else "25s")
+                }
                 // Заявленные скорости переключают Hysteria2 с BBR на Brutal:
                 // ядро держит темп, а не сбрасывает его на каждой потере пакета.
                 // На мобильной сети, где потери постоянны, это и есть разница
