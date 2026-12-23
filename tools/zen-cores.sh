@@ -20,7 +20,7 @@
 #
 #  Настройки — ~/.config/zen-cores.conf:
 #    AUTO_PUBLISH=1   ночной робот сам выкладывает, если все проверки зелёные
-#  Без Python: bash, jq, curl, openssl, zenity.
+#  Зависимости: bash, jq, curl, openssl, zenity и Python 3.11+ для сборщика APK.
 # =============================================================================
 set -u
 ZEN="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -153,6 +153,15 @@ backups_list() {
 auto_run() {
   {
     echo "=== $(date '+%F %T') робот ядер (программа, AUTO_PUBLISH=$AUTO_PUBLISH)"
+    # APK и облачные модули проверяются отдельно. Несовместимый Xray
+    # не должен останавливать обновление встроенного sing-box.
+    local apk_rc=0
+    local apk_args=(--robot)
+    [ "$AUTO_PUBLISH" = 1 ] && apk_args+=(--publish)
+    if ! SM="$SM" "$ZEN/tools/build-apk.py" "${apk_args[@]}"; then
+      note "ошибка обновления APK" "Подробности в журнале «Zen Ядра». Робот повторит попытку при следующем запуске."
+      apk_rc=1
+    fi
     upstream_check
     local before after
     before=$(served_set)
@@ -165,6 +174,7 @@ auto_run() {
       cloud_check && note "ядра выложены людям" "$after — Zen поставит их сам" \
                   || note "ядра выложены, но сервер отдаёт их с ошибкой" "Открой «Zen Ядра»"
     fi
+    if [ "$apk_rc" -ne 0 ]; then exit "$apk_rc"; fi
     exit $rc
   } >> "$LOG" 2>&1
 }
