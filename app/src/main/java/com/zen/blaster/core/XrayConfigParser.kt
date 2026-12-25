@@ -205,8 +205,7 @@ object XrayConfigParser {
                 "grpc" -> st.optJSONObject("grpcSettings")?.let {
                     svc = it.optString("serviceName")
                 }
-                "xhttp", "splithttp" -> st.optJSONObject("xhttpSettings")
-                    ?: st.optJSONObject("splithttpSettings")?.let { }
+                "xhttp", "splithttp" -> Unit // разбор ниже для обоих имён сразу
                 "httpupgrade" -> st.optJSONObject("httpupgradeSettings")?.let {
                     path = it.optString("path"); host = it.optString("host")
                 }
@@ -222,14 +221,18 @@ object XrayConfigParser {
                     val v = o.optJSONObject("settings")?.optJSONArray("vnext")
                         ?.optJSONObject(0) ?: continue
                     val user = v.optJSONArray("users")?.optJSONObject(0) ?: continue
+                    val isVmess = proto == "vmess"
+                    val enc = if (isVmess) user.optString("security").ifEmpty { user.optString("encryption").ifEmpty { "auto" } }
+                              else user.optString("encryption").takeIf { it != "none" } ?: ""
                     return Node(
-                        type = "VLESS",
+                        type = if (isVmess) "VMess" else "VLESS",
                         name = name,
                         addr = v.optString("address"),
                         port = v.optInt("port", 443),
                         uuid = user.optString("id"),
-                        encryption = user.optString("encryption").takeIf { it != "none" } ?: "",
-                        flow = user.optString("flow"),
+                        alterId = if (isVmess) user.optInt("alterId", 0) else 0,
+                        encryption = enc,
+                        flow = if (isVmess) "" else user.optString("flow"),
                         sni = sni,
                         pbk = reality?.optString("publicKey") ?: "",
                         sid = reality?.optString("shortId") ?: "",

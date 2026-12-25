@@ -53,12 +53,17 @@ object SelfAudit {
     }
 
     // Clash API: без секрета /version отвечает 200 — значит, любой видит соединения.
-    private fun clash(): String = try {
-        val c = java.net.URL("http://127.0.0.1:${ClashApi.port}/version").openConnection() as java.net.HttpURLConnection
-        c.connectTimeout = 800; c.readTimeout = 1200
-        val code = c.responseCode
-        when (code) { 401, 403 -> "секрет нужен ($code)"; 200 -> "ОТКРЫТ без секрета (200)"; else -> "ответ $code" }
-    } catch (_: java.net.ConnectException) { "не слушает" } catch (_: Throwable) { "молчит" }
+    private fun clash(): String {
+        var c: java.net.HttpURLConnection? = null
+        return try {
+            c = java.net.URL("http://127.0.0.1:${ClashApi.port}/version").openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 800; c.readTimeout = 1200
+            val code = c.responseCode
+            when (code) { 401, 403 -> "секрет нужен ($code)"; 200 -> "ОТКРЫТ без секрета (200)"; else -> "ответ $code" }
+        } catch (_: java.net.ConnectException) { "не слушает" } catch (_: Throwable) { "молчит" } finally {
+            try { c?.disconnect() } catch (_: Throwable) {}
+        }
+    }
 
     fun run(prefs: Prefs, tunnelUp: Boolean): List<String> {
         val out = mutableListOf("🛡 Самопроверка на утечки")

@@ -35,7 +35,7 @@ object Subscriptions {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val DIRECT = listOf("vless://", "hysteria2://", "hy2://", "trojan://", "ss://", "tuic://")
+    private val DIRECT = listOf("vless://", "vmess://", "hysteria2://", "hy2://", "trojan://", "ss://", "tuic://")
 
     // measure=false — не мерить пинги. Подписки тянутся при каждом открытии
     // приложения, и раньше вместе с ними каждый раз шёл полный замер двухсот
@@ -47,6 +47,7 @@ object Subscriptions {
         unparsed.clear()
         report.clear()
         stubs.clear()
+        titles.clear()
         val nodes = mutableListOf<Node>()
         info = ""
         quotas.clear()
@@ -108,7 +109,7 @@ object Subscriptions {
         "v2rayNG/1.9.16",
         "v2rayN/6.42",
         "Streisand/1.6.30",
-        "Shadowrocket/2.2.ardo",
+        "Shadowrocket/2.2.0",
         "sing-box/1.11.0",
         "NekoBox/1.3.1",
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36",
@@ -227,6 +228,7 @@ object Subscriptions {
                 lastStub = ""
             } else if (part.isEmpty() && res.second.isNotBlank()) {
                 val head = res.second.trim().take(110)
+                    .replace(Regex("(?i)(token|password|auth|secret)=([^\\s&]+)"), "$1=<redacted>")
                     .replace('\n', '⏎').replace('\r', ' ')
                 report += "   ↳ не разобрано, начало: $head"
             }
@@ -272,7 +274,7 @@ object Subscriptions {
         // Никто из троих не признал — перебираем остальные имена по одному.
         for (agent in AGENTS) {
             val body = try {
-                http.newCall(
+                client().newCall(
                     Request.Builder().url(u)
                         .header("User-Agent", agent)
                         // Без этого некоторые панели отдают HTML-страницу
@@ -280,7 +282,7 @@ object Subscriptions {
                         .header("Accept", "*/*")
                         .device(u)
                         .build()
-                ).execute().use { it.body?.string() ?: "" }
+                ).execute().use { readBodyLimited(it.body) }
             } catch (e: Exception) {
                 // СВЯЗИ НЕТ — и перебирать имена клиентов бессмысленно.
                 //
@@ -318,13 +320,31 @@ object Subscriptions {
         ).execute().use { r ->
             // Что панель говорит о самой подписке — трафик, срок, имя. Берём
             // из первого ответа, где это есть: у всех имён клиента оно одно.
-            if (info.isEmpty()) userInfo(r.header("subscription-userinfo"), r.header("profile-title"))
-                ?.let { info = it }
+            synchronized(this) {
+                if (info.isEmpty()) userInfo(r.header("subscription-userinfo"), r.header("profile-title"))
+                    ?.let { info = it }
+            }
             titleOf(r.header("profile-title")).takeIf { it.isNotEmpty() }?.let { titles[url] = it }
             Quotas.parse(r.header("subscription-userinfo"))?.let { quotas[url] = it }
-            r.code to (r.body?.string() ?: "")
+            r.code to readBodyLimited(r.body)
         }
     } catch (e: Exception) { null }
+
+    private const val MAX_SUB_BYTES = 4 * 1024 * 1024
+    private fun readBodyLimited(body: okhttp3.ResponseBody?): String {
+        val ins = body?.byteStream() ?: return ""
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = ins.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_SUB_BYTES) throw java.io.IOException("Ответ подписки слишком большой")
+            out.write(buf, 0, n)
+        }
+        return out.toString("UTF-8")
+    }
 
     // Заголовки панелей (profile-title) по адресу подписки и подписки,
     // которые на этой загрузке получили имя из заголовка.
@@ -515,7 +535,9 @@ object Subscriptions {
         else -> null
     }
 
-    private fun dec(s: String) = try { URLDecoder.decode(s, "UTF-8") } catch (e: Exception) { s }
+    internal fun dec(s: String) = try {
+        URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
+    } catch (e: Exception) { s }
     private fun params(qs: String): Map<String, String> =
         qs.split("&").mapNotNull { val i = it.indexOf('='); if (i < 0) null else dec(it.substring(0, i)) to dec(it.substring(i + 1)) }.toMap()
 
@@ -702,6 +724,8 @@ object Subscriptions {
         val p = u.q
         return Node("Trojan", u.name, u.host, u.port, password = dec(u.user),
             sni = p["sni"] ?: p["peer"] ?: "", alpn = p["alpn"] ?: "", fp = p["fp"] ?: "",
+            transport = p["type"] ?: "tcp", path = p["path"] ?: "", host = p["host"] ?: "",
+            serviceName = p["serviceName"] ?: "", security = p["security"] ?: "tls",
             insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]))
     }
 
@@ -711,14 +735,16 @@ object Subscriptions {
     private fun parseSs(l: String): Node? {
         var body = l.substring(5); var name = ""
         val h = body.indexOf('#'); if (h >= 0) { name = dec(body.substring(h + 1)); body = body.substring(0, h) }
+        val qm = body.indexOf('?'); if (qm >= 0) body = body.substring(0, qm)
         val at = body.lastIndexOf('@'); if (at < 0) return null
-        val userinfo = body.substring(0, at); val host = body.substring(at + 1)
+        val userinfo = body.substring(0, at); val host = body.substring(at + 1).substringBefore('/')
         val creds = try {
             val d = String(Base64.decode(userinfo, Base64.DEFAULT)); if (d.contains(':')) d else dec(userinfo)
         } catch (e: Exception) { dec(userinfo) }
         val c = creds.indexOf(':'); if (c < 0) return null
         val cc = host.lastIndexOf(':'); if (cc < 0) return null
-        return Node("Shadowsocks", name.ifEmpty { host.substring(0, cc) }, host.substring(0, cc),
+        val rawHost = host.substring(0, cc).trim('[', ']')
+        return Node("Shadowsocks", name.ifEmpty { rawHost }, rawHost,
             host.substring(cc + 1).toIntOrNull() ?: return null,
             method = creds.substring(0, c), password = creds.substring(c + 1))
     }
@@ -883,16 +909,33 @@ object Subscriptions {
         return -1                              // сказать нечего
     }
 
+    private val SAFE_HOST = Regex("^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$")
+
+    internal fun isSafePingTarget(addr: String): Boolean {
+        val a = addr.trim()
+        if (a.isEmpty() || a.startsWith("-")) return false
+        return Resolver.isIpLiteral(a) || SAFE_HOST.matches(a)
+    }
+
     // Одиночный эхо-запрос через системный ping. Цифру берём из вывода, а не
     // по секундомеру вокруг процесса: запуск процесса сам по себе стоит
     // десятки миллисекунд и приписал бы их серверу.
-    private fun icmpProbe(addr: String): Int? = try {
-        val bin = if (addr.contains(':')) "/system/bin/ping6" else "/system/bin/ping"
-        val p = ProcessBuilder(bin, "-c", "1", "-W", "1", "-n", addr)
-            .redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().use { it.readText() }
-        p.destroy()
-        Regex("time=([0-9.]+)").find(out)
-            ?.groupValues?.get(1)?.toDouble()?.toInt()?.coerceAtLeast(1)
-    } catch (_: Exception) { null }
+    private fun icmpProbe(addr: String): Int? {
+        val clean = addr.trim().trim('[', ']')
+        if (!isSafePingTarget(clean)) return null
+        return try {
+            val bin = if (clean.contains(':')) "/system/bin/ping6" else "/system/bin/ping"
+            val p = ProcessBuilder(bin, "-c", "1", "-W", "1", "-n", "--", clean)
+                .redirectErrorStream(true).start()
+            val out = StringBuilder()
+            val reader = kotlin.concurrent.thread(isDaemon = true) {
+                try { p.inputStream.bufferedReader().use { out.append(it.readText().take(4096)) } } catch (_: Throwable) {}
+            }
+            val ok = p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+            if (!ok) { p.destroyForcibly(); p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) }
+            reader.join(500)
+            Regex("time=([0-9.]+)").find(out.toString())
+                ?.groupValues?.get(1)?.toDouble()?.toInt()?.coerceAtLeast(1)
+        } catch (_: Exception) { null }
+    }
 }

@@ -123,7 +123,7 @@ object Hex {
             i += 4
         }
         val ours = dcid.contentEquals(ourScid)
-        return Vn(true, "QUIC Version Negotiation, версии сервера: ${vers.joinToString(", ").ifEmpty { "—" }}" +
+        return Vn(ours, "QUIC Version Negotiation, версии сервера: ${vers.joinToString(", ").ifEmpty { "—" }}" +
             if (ours) " · ID наш — ответ настоящий, от сервера" else " · ID чужой — ответил кто-то посередине")
     }
 

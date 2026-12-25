@@ -85,22 +85,33 @@ object AwgParser {
         fromAmneziaJson(JSONObject(json))
     } catch (_: Throwable) { null }
 
-    // Qt-шный qCompress: 4 байта длины + zlib.
-    private fun qUncompress(data: ByteArray): String? = try {
-        if (data.size < 5) null else {
-            val inf = Inflater()
+    private const val MAX_UNCOMPRESSED_BYTES = 1 * 1024 * 1024
+
+    // Qt-шный qCompress: 4 байта длины + zlib (с защитой от zip bomb и утечки Inflater).
+    internal fun qUncompress(data: ByteArray): String? {
+        if (data.size < 5) return null
+        val inf = Inflater()
+        return try {
             inf.setInput(data, 4, data.size - 4)
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16384)
+            var total = 0
             while (!inf.finished()) {
                 val n = inf.inflate(buf)
-                if (n == 0 && inf.needsInput()) break
-                out.write(buf, 0, n)
+                if (n == 0) {
+                    if (inf.needsDictionary() || inf.needsInput()) break
+                }
+                total += n
+                if (total > MAX_UNCOMPRESSED_BYTES) return null
+                if (n > 0) out.write(buf, 0, n)
             }
-            inf.end()
             if (out.size() == 0) null else out.toString("UTF-8")
+        } catch (_: Throwable) {
+            null
+        } finally {
+            inf.end()
         }
-    } catch (_: Throwable) { null }
+    }
 
     // Достаёт .conf из структуры Amnezia-конфига.
     fun fromAmneziaJson(root: JSONObject): AwgProfile? {

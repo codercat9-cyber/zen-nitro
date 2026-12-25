@@ -113,9 +113,11 @@ class ZenTileService : TileService() {
         if (prefs.engine == 1) prefs.lastAwg.isNotEmpty() else prefs.lastConfig.isNotEmpty()
 
     private fun stopAll(prefs: Prefs) {
-        startService(Intent(this, ZenVpnService::class.java).apply { action = ZenVpnService.ACTION_STOP })
-        if (prefs.awgRunning)
-            ZenAwgService.stopAll(this)
+        try {
+            startService(Intent(this, ZenVpnService::class.java).apply { action = ZenVpnService.ACTION_STOP })
+        } catch (_: Throwable) {}
+        if (prefs.awgRunning || prefs.awgLegacyRunning)
+            try { ZenAwgService.stopAll(this) } catch (_: Throwable) {}
     }
 
     private fun sync() {

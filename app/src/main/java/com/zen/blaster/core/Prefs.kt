@@ -328,8 +328,11 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("localAuth", v).apply()
 
     val localUser: String
-        get() = sp.getString("localUser", null) ?: ("zen_" + (1..6).map { "0123456789abcdef".random() }
-            .joinToString("")).also { sp.edit().putString("localUser", it).apply() }
+        get() = sp.getString("localUser", null) ?: run {
+            val abc = "0123456789abcdef"
+            val r = java.security.SecureRandom()
+            "zen_" + (1..8).map { abc[r.nextInt(abc.length)] }.joinToString("")
+        }.also { sp.edit().putString("localUser", it).apply() }
 
     val localPass: String
         get() = sp.getString("localPass", null) ?: newSecret().also { sp.edit().putString("localPass", it).apply() }
@@ -342,10 +345,25 @@ class Prefs(context: Context) {
         return (1..20).map { abc[r.nextInt(abc.length)] }.joinToString("")
     }
 
-    // Цветовая тема (ui/Theme.kt, ZEN_THEMES).
+    // Цветовая тема (ui/theme/ZenColorRoles.kt, ZEN_THEMES).
     var themeId: String
         get() = sp.getString("themeId", "neon") ?: "neon"
         set(v) = sp.edit().putString("themeId", v).apply()
+
+    // Режим яркости: dark | light | system (по умолчанию dark — привычно ночью).
+    var themeMode: String
+        get() = sp.getString("themeMode", "dark") ?: "dark"
+        set(v) = sp.edit().putString("themeMode", v).apply()
+
+    // AMOLED: чисто чёрный #000000 вместо графитового #141218 в тёмном режиме.
+    var amoledMode: Boolean
+        get() = sp.getBoolean("amoledMode", false)
+        set(v) = sp.edit().putBoolean("amoledMode", v).apply()
+
+    // Dynamic Color (Monet, Android 12+): палитра из обоев с fallback на бренд.
+    var dynamicColor: Boolean
+        get() = sp.getBoolean("dynamicColor", false)
+        set(v) = sp.edit().putBoolean("dynamicColor", v).apply()
 
     companion object {
         const val PROXY_PORT = 2080
@@ -1101,7 +1119,8 @@ class Prefs(context: Context) {
     fun ensureLanPass(): String {
         if (lanPass.isEmpty()) {
             val abc = "abcdefghijkmnpqrstuvwxyz23456789"   // без похожих 0/o, 1/l
-            lanPass = (1..10).map { abc.random() }.joinToString("")
+            val r = java.security.SecureRandom()
+            lanPass = (1..16).map { abc[r.nextInt(abc.length)] }.joinToString("")
         }
         return lanPass
     }
@@ -1184,21 +1203,24 @@ class Prefs(context: Context) {
 
     fun subscriptions(): List<Subscription> {
         val raw = sp.getString("subs", null) ?: return defaultSubs()
-        val arr = JSONArray(raw)
-        val all = (0 until arr.length()).map {
-            val o = arr.getJSONObject(it); Subscription(o.getString("name"), o.getString("url"))
+        return try {
+            val arr = JSONArray(raw)
+            val all = (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("name")
+                val url = o.optString("url")
+                if (url.isBlank()) null else Subscription(name, url)
+            }
+            all.distinctBy { it.url.trim() }
+        } catch (_: Throwable) {
+            emptyList()
         }
-        // Одна и та же ссылка дважды — одна подписка, а не две: 18.10.2026
-        // Ultra от Sirius оказалась в списке дважды, и её ноды шли двумя
-        // группами. Лишнее убираем и сохраняем уже без дублей.
-        val uniq = all.distinctBy { it.url.trim() }
-        if (uniq.size != all.size) saveSubscriptions(uniq)
-        return uniq
     }
 
+    @Synchronized
     fun saveSubscriptions(list: List<Subscription>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("name", it.name).put("url", it.url)) }
+        list.distinctBy { it.url.trim() }.forEach { arr.put(JSONObject().put("name", it.name).put("url", it.url)) }
         sp.edit().putString("subs", arr.toString()).apply()
         Transfer.autoBackup(ctx, this)
     }

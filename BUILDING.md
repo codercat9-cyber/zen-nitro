@@ -50,7 +50,7 @@ python3 -B -m unittest discover -s tools -p 'test_build_apk.py'
 
 ## Приложение
 
-Нужно: JDK **17** (не 21), Android SDK (platform 34, build-tools 34+), NDK 25.
+Нужно: JDK **17+** (проверено на JDK 21), Android SDK (`compileSdk 37.2`, `targetSdk 36`, build-tools 36+/37), Gradle **9.9.4**, AGP **9.5.3** (встроенный Kotlin), Compose BOM `2026.12.00` (`material3:1.5.0`). Для нативной пересборки старых ядер — NDK 25.
 
 ```bash
 echo "sdk.dir=$HOME/Android/Sdk" > local.properties

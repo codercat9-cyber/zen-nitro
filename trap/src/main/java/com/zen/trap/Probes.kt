@@ -57,32 +57,33 @@ object Probes {
     // TCP до ip:443 и приветствие с именем sni: что вернулось.
     fun tlsHello(ip: InetAddress, sni: String, timeoutMs: Int = 6000): Res {
         val t0 = System.currentTimeMillis()
-        val s = Socket()
-        try {
-            s.connect(InetSocketAddress(ip, 443), timeoutMs)
-        } catch (e: Throwable) {
-            val m = e.message.orEmpty()
-            return if (m.contains("ECONNREFUSED") || m.contains("refused") || m.contains("reset"))
-                Res(Out.RST, ms(t0), "SYN → сброс") else Res(Out.SILENT, ms(t0), "SYN без ответа")
-        }
-        try {
-            s.soTimeout = timeoutMs
-            s.getOutputStream().write(clientHello(sni)); s.getOutputStream().flush()
-            val buf = ByteArray(16)
-            val n = s.getInputStream().read(buf)
-            return when {
-                n <= 0 -> Res(Out.RST, ms(t0), "закрыли без ответа")
-                buf[0] == 0x16.toByte() -> Res(Out.OK, ms(t0), "ServerHello")
-                buf[0] == 0x15.toByte() -> Res(Out.OK, ms(t0), "TLS-алерт сервера")
-                else -> Res(Out.OK, ms(t0), "ответ 0x%02x".format(buf[0]))
+        return Socket().use { s ->
+            try {
+                s.connect(InetSocketAddress(ip, 443), timeoutMs)
+            } catch (e: Throwable) {
+                val m = e.message.orEmpty()
+                return@use if (m.contains("ECONNREFUSED") || m.contains("refused") || m.contains("reset"))
+                    Res(Out.RST, ms(t0), "SYN → сброс") else Res(Out.SILENT, ms(t0), "SYN без ответа")
             }
-        } catch (e: java.net.SocketTimeoutException) {
-            return Res(Out.SILENT, ms(t0), "тишина после приветствия")
-        } catch (e: Throwable) {
-            val m = e.message.orEmpty()
-            return if (m.contains("reset") || m.contains("ECONNRESET")) Res(Out.RST, ms(t0), "сброс после приветствия")
-                   else Res(Out.FAIL, ms(t0), e.javaClass.simpleName)
-        } finally { try { s.close() } catch (_: Throwable) {} }
+            try {
+                s.soTimeout = timeoutMs
+                s.getOutputStream().write(clientHello(sni)); s.getOutputStream().flush()
+                val buf = ByteArray(16)
+                val n = s.getInputStream().read(buf)
+                when {
+                    n <= 0 -> Res(Out.RST, ms(t0), "закрыли без ответа")
+                    buf[0] == 0x16.toByte() -> Res(Out.OK, ms(t0), "ServerHello")
+                    buf[0] == 0x15.toByte() -> Res(Out.OK, ms(t0), "TLS-алерт сервера")
+                    else -> Res(Out.OK, ms(t0), "ответ 0x%02x".format(buf[0]))
+                }
+            } catch (_: java.net.SocketTimeoutException) {
+                Res(Out.SILENT, ms(t0), "тишина после приветствия")
+            } catch (e: Throwable) {
+                val m = e.message.orEmpty()
+                if (m.contains("reset") || m.contains("ECONNRESET")) Res(Out.RST, ms(t0), "сброс после приветствия")
+                else Res(Out.FAIL, ms(t0), e.javaClass.simpleName)
+            }
+        }
     }
 
     // QUIC «какая версия?» (1200 Б) на ip:443 — сервер отвечает Version Negotiation.
@@ -123,7 +124,7 @@ object Probes {
                 d.send(DatagramPacket(q, q.size, dns, 53))
                 val buf = ByteArray(1500); val p = DatagramPacket(buf, buf.size)
                 d.receive(p)
-                val ips = parseA(buf, p.length)
+                val ips = parseA(buf, p.length, expectedTxId = id)
                 // Второй ответ на тот же запрос за 1 с — признак подлога.
                 var twice = false
                 try { d.soTimeout = 1000; d.receive(DatagramPacket(ByteArray(1500), 1500)); twice = true } catch (_: Throwable) {}
@@ -133,22 +134,44 @@ object Probes {
         } catch (e: Throwable) { Res(Out.FAIL, ms(t0), e.javaClass.simpleName) to emptyList() }
     }
 
-    private fun parseA(b: ByteArray, n: Int): List<String> {
+    internal fun parseA(b: ByteArray, n: Int, expectedTxId: Int = -1): List<String> {
         val out = mutableListOf<String>()
-        try {
-            val qd = ((b[4].toInt() and 0xff) shl 8) or (b[5].toInt() and 0xff)
-            val an = ((b[6].toInt() and 0xff) shl 8) or (b[7].toInt() and 0xff)
-            var i = 12
-            repeat(qd) { while (b[i].toInt() != 0) { if (b[i].toInt() and 0xc0 == 0xc0) { i++; break }; i += (b[i].toInt() and 0xff) + 1 }; i += 5 }
-            repeat(an) {
-                if (b[i].toInt() and 0xc0 == 0xc0) i += 2 else { while (b[i].toInt() != 0) i += (b[i].toInt() and 0xff) + 1; i++ }
-                val type = ((b[i].toInt() and 0xff) shl 8) or (b[i + 1].toInt() and 0xff)
-                val len = ((b[i + 8].toInt() and 0xff) shl 8) or (b[i + 9].toInt() and 0xff)
-                if (type == 1 && len == 4 && i + 14 <= n)
-                    out += (0 until 4).joinToString(".") { (b[i + 10 + it].toInt() and 0xff).toString() }
-                i += 10 + len
+        if (n < 12 || n > b.size) return out
+        val txId = ((b[0].toInt() and 0xff) shl 8) or (b[1].toInt() and 0xff)
+        if (expectedTxId >= 0 && txId != expectedTxId) return out
+        val flags = ((b[2].toInt() and 0xff) shl 8) or (b[3].toInt() and 0xff)
+        if ((flags and 0x8000) == 0 || (flags and 0x000f) != 0) return out
+        val qd = ((b[4].toInt() and 0xff) shl 8) or (b[5].toInt() and 0xff)
+        val an = ((b[6].toInt() and 0xff) shl 8) or (b[7].toInt() and 0xff)
+        var i = 12
+        repeat(qd) {
+            while (i < n) {
+                val l = b[i].toInt() and 0xff
+                if (l == 0) { i++; break }
+                if ((l and 0xc0) == 0xc0) { i += 2; break }
+                i += l + 1
             }
-        } catch (_: Throwable) {}
+            if (i + 4 > n) return out
+            i += 4
+        }
+        repeat(an) {
+            if (i >= n) return out
+            if ((b[i].toInt() and 0xc0) == 0xc0) {
+                i += 2
+            } else {
+                while (i < n && b[i].toInt() != 0) i += (b[i].toInt() and 0xff) + 1
+                if (i >= n) return out
+                i++
+            }
+            if (i + 10 > n) return out
+            val type = ((b[i].toInt() and 0xff) shl 8) or (b[i + 1].toInt() and 0xff)
+            val rrClass = ((b[i + 2].toInt() and 0xff) shl 8) or (b[i + 3].toInt() and 0xff)
+            val len = ((b[i + 8].toInt() and 0xff) shl 8) or (b[i + 9].toInt() and 0xff)
+            if (i + 10 + len > n) return out
+            if (type == 1 && rrClass == 1 && len == 4)
+                out += (0 until 4).joinToString(".") { (b[i + 10 + it].toInt() and 0xff).toString() }
+            i += 10 + len
+        }
         return out
     }
 
@@ -158,10 +181,15 @@ object Probes {
         val t0 = System.currentTimeMillis()
         val per = LongArray(maxSec)
         var got = 0L
+        var c: javax.net.ssl.HttpsURLConnection? = null
         return try {
-            val c = java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+            c = java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
             c.connectTimeout = 8000; c.readTimeout = 6000
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) ZenTrap/0.1")
+            val code = c.responseCode
+            if (code !in 200..299) {
+                return Res(Out.FAIL, ms(t0), "HTTP $code") to per
+            }
             c.inputStream.use { ins ->
                 val buf = ByteArray(8192)
                 while (got < maxBytes) {
@@ -178,6 +206,8 @@ object Probes {
             val m = e.message.orEmpty()
             (if (m.contains("reset")) Res(Out.RST, ms(t0), "сброс на ${got / 1024} КБ")
              else Res(Out.FAIL, ms(t0), e.javaClass.simpleName + (if (got > 0) " на ${got / 1024} КБ" else ""))) to per
+        } finally {
+            try { c?.disconnect() } catch (_: Throwable) {}
         }
     }
 

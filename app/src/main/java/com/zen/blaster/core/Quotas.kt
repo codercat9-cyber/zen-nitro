@@ -17,7 +17,7 @@ object Quotas {
     data class Quota(val used: Long, val total: Long, val expire: Long, val at: Long) {
         val left get() = if (total > 0) (total - used).coerceAtLeast(0) else -1L
         fun daysLeft(now: Long = System.currentTimeMillis()): Int =
-            if (expire <= 0) -1 else ((expire * 1000 - now) / 86_400_000L).toInt()
+            if (expire <= 0) -1 else ((expire.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L - now) / 86_400_000L).toInt()
     }
 
     fun parse(raw: String?): Quota? {
@@ -25,10 +25,13 @@ object Quotas {
         val p = raw.split(';').mapNotNull {
             val kv = it.trim().split('='); if (kv.size == 2) kv[0].trim().lowercase() to kv[1].trim() else null
         }.toMap()
-        val up = p["upload"]?.toLongOrNull() ?: 0; val down = p["download"]?.toLongOrNull() ?: 0
-        val total = p["total"]?.toLongOrNull() ?: 0; val exp = p["expire"]?.toLongOrNull() ?: 0
-        if (total <= 0 && exp <= 0 && up + down <= 0) return null
-        return Quota(up + down, total, exp, System.currentTimeMillis())
+        val up = (p["upload"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        val down = (p["download"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        val used = if (Long.MAX_VALUE - up < down) Long.MAX_VALUE else up + down
+        val total = (p["total"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        val exp = (p["expire"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+        if (total <= 0 && exp <= 0 && used <= 0) return null
+        return Quota(used, total, exp, System.currentTimeMillis())
     }
 
     // Новые счётчики — поверх сохранённых (по адресу подписки).

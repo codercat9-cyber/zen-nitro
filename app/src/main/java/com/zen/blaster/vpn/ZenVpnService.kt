@@ -100,9 +100,47 @@ class ZenVpnService : VpnService(), PlatformInterface {
         @Volatile var active = false; private set
         @Volatile var shadeNode = ""; private set
         @Volatile var shadeState = ""; private set
+
+        private val http by lazy {
+            okhttp3.OkHttpClient.Builder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                .proxy(java.net.Proxy.NO_PROXY)
+                .build()
+        }
+
+        private val localDns = object : LocalDNSTransport {
+            override fun raw(): Boolean = false
+            override fun exchange(ctx: ExchangeContext?, message: ByteArray?) {
+                throw UnsupportedOperationException("raw")
+            }
+            override fun lookup(ctx: ExchangeContext?, network: String?, domain: String?) {
+                ctx ?: return
+                val name = domain.orEmpty().trimEnd('.')
+                val net = com.zen.blaster.core.Resolver.physical()
+                if (net == null) { ctx.errorCode(2); return }
+                val all = try {
+                    net.getAllByName(name)
+                } catch (_: java.net.UnknownHostException) {
+                    ctx.errorCode(3)
+                    return
+                } catch (_: Throwable) {
+                    ctx.errorCode(2)
+                    return
+                }
+                val want = all.filter {
+                    when (network) {
+                        "ip4" -> it is java.net.Inet4Address
+                        "ip6" -> it is java.net.Inet6Address
+                        else -> true
+                    }
+                }
+                ctx.success(want.joinToString("\n") { it.hostAddress?.substringBefore('%').orEmpty() })
+            }
+        }
     }
 
-    private var boxService: BoxCore? = null
+    @Volatile private var boxService: BoxCore? = null
 
     // ОСТАНОВКА ЯДРА sing-box НЕ ДОЛЖНА ВЕШАТЬ ВЫЗЫВАЮЩИЙ ПОТОК.
     //
@@ -129,8 +167,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
         }
         if (waitMs > 0) try { t.join(waitMs) } catch (_: InterruptedException) {}
     }
-    private var tunFd: ParcelFileDescriptor? = null
+    @Volatile private var tunFd: ParcelFileDescriptor? = null
+    private val tunLock = Any()
+    private val blackholeGen = java.util.concurrent.atomic.AtomicInteger(0)
+    private val reconnecting = java.util.concurrent.atomic.AtomicBoolean(false)
     private val starting = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var monitorHandler: android.os.Handler? = null
+    private val ownDnsLog: (String) -> Unit = { msg -> say(msg) }
 
     // Номер поколения туннеля. Подъём ядра идёт в фоновом потоке и длится
     // секунды (проверки канала, DNS, обхода). Если за это время пользователь
@@ -162,11 +205,6 @@ class ZenVpnService : VpnService(), PlatformInterface {
     private val xrayDeaths = ArrayDeque<Long>()
     @Volatile private var xrayGaveUp = false
     @Volatile private var xrayParked = false
-    private val http =okhttp3.OkHttpClient.Builder()
-        .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-        .proxy(java.net.Proxy.NO_PROXY)
-        .build()
     // Один замер живости через ядро. -1, если не ответило.
     private fun probeOnce(proxyTag: String, budget: Int): Int = try {
         val enc = java.net.URLEncoder.encode(anyProbe(), "UTF-8")
@@ -283,6 +321,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 s.put("server_port", 443)
                 s.put("path", "/dns-query")
                 s.remove("headers")
+                s.optJSONObject("tls")?.put("server_name", nextHost)
                 changed = true
             }
             if (changed) root.toString() else null
@@ -413,6 +452,20 @@ class ZenVpnService : VpnService(), PlatformInterface {
         }
     }
 
+    private fun tryStartForeground(text: String): Boolean = try {
+        startForeground(NOTIF_ID, notif(text))
+        true
+    } catch (t: Throwable) {
+        android.util.Log.w("ZenVpn", "startForeground: ${t.javaClass.simpleName}: ${t.message}")
+        false
+    }
+
+    private fun stopEarly() {
+        tryStartForeground("Остановка…")
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        stopSelf()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         com.zen.blaster.core.Blackbox.init(this)
         com.zen.blaster.core.Prefs(this).applyTuning()
@@ -426,20 +479,20 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 say("🧹 Перезапускаю Xray — освобождаю его память, туннель не трогаю")
                 XrayEngine.respawn(this, xc) { m -> sayCore(m) }
             } else say("🧹 Xray сейчас не работает — освобождать нечего")
-            if (!running) { stopSelf(); return START_NOT_STICKY }
+            if (!running) { stopEarly(); return START_NOT_STICKY }
             return START_STICKY
         }
         if (intent?.action == ACTION_RESHAPE) {
             if (running) kotlin.concurrent.thread(name = "zen-reshape", isDaemon = true) { reshapeNow() }
             else say("🧬 shaper now: туннель не поднят — пересобирать нечего")
-            if (!running) { stopSelf(); return START_NOT_STICKY }
+            if (!running) { stopEarly(); return START_NOT_STICKY }
             return START_STICKY
         }
         if (intent?.action == ACTION_FLOW) {
             if (running && statsRunning) kotlin.concurrent.thread(name = "zen-flow", isDaemon = true) {
                 flowDump(null, statsTag, "по команде терминала", live = true)
             } else say("🧪 flow: туннель не поднят — разбирать нечего")
-            if (!running) { stopSelf(); return START_NOT_STICKY }
+            if (!running) { stopEarly(); return START_NOT_STICKY }
             return START_STICKY
         }
         if (intent?.action == ACTION_MARK) {
@@ -454,7 +507,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // здесь при живом сервисе — тогда просто ничего не трогаем. Но если
             // метку прислали в неработающий сервис, оставаться поднятым нельзя:
             // сервис без startForeground система убьёт с падением.
-            if (!running) { stopSelf(); return START_NOT_STICKY }
+            if (!running) { stopEarly(); return START_NOT_STICKY }
             return START_STICKY
         }
 
@@ -469,13 +522,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
         if (intent?.getStringExtra(EXTRA_CONFIG) == null && prefs.engine == 1 && prefs.lastAwg.isNotEmpty()) {
             com.zen.blaster.core.Blackbox.note("↪ подъём системой при выбранной Amnezia — передаю её службе")
             if (!prefs.awgRunning) try { com.zen.blaster.vpn.ZenAwgService.start(this, prefs.lastAwg) } catch (_: Throwable) {}
-            stopSelf()
+            stopEarly()
             return START_NOT_STICKY
         }
         val config = intent?.getStringExtra(EXTRA_CONFIG) ?: prefs.lastConfig
         if (config.isBlank()) {
             say("⚠️ Нет сохранённого конфига — откройте приложение и подключитесь один раз.")
-            stopSelf()
+            stopEarly()
             return START_NOT_STICKY
         }
         val dpi = intent?.getBooleanExtra(EXTRA_DPI, prefs.lastDpi) ?: prefs.lastDpi
@@ -489,7 +542,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         com.zen.blaster.core.Resolver.preferred = prefs.preDnsUrl()
         // Авто-сброс DNS-кеша при смене сети: ТСПУ отравляет кеш, и при
         // переходе Wi-Fi → сотовая мусор едет с собой.
-        com.zen.blaster.core.DnsCacheManager.onLog = { msg -> say(msg) }
+        com.zen.blaster.core.DnsCacheManager.onLog = ownDnsLog
         com.zen.blaster.core.DnsCacheManager.setAutoFlush(prefs.autoFlushDns)
         com.zen.blaster.core.DnsCacheManager.startWatching(this)
         // Запуск из плитки или always-on идёт мимо приложения, и Stats.server
@@ -538,8 +591,14 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // подъёма видит, что он больше не нужен, и не лезет ни в уведомление,
         // ни в состояние.
         val gen = epoch.incrementAndGet()
+        stopStats()
         up = false
-        startForeground(NOTIF_ID, notif("Подключение…"))
+        if (!tryStartForeground("Подключение…")) {
+            starting.set(false)
+            active = false
+            stopSelf()
+            return
+        }
         active = true
         holdAwake()
         watchShade()
@@ -565,24 +624,11 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // Быстро: закрываем всё разом и ждём порт короткими шагами, а не ровными
     // паузами по 200 мс. В обычном случае укладывается в десятки миллисекунд.
     private fun quiesce() {
+        stopStats()
         closeBox(takeBox(), 4_000)
         try { ByeDpi.stop() } catch (_: Throwable) {}
         try { XrayEngine.stop() } catch (_: Throwable) {}
         running = false
-        // Ждём ТОТ порт, который новому экземпляру действительно нужен.
-        //
-        // Здесь была ошибка ценой в три секунды на каждой смене сервера, и
-        // ровно она отвечает за жалобу «опять предыдущее ядро не отпустило
-        // порт»: код ждал освобождения 9095 — номера, от которого мы давно
-        // отказались. Порт clash_api с тех пор берётся свободным (ClashApi
-        // .claim), и ждать его не нужно вовсе: занят 9095 — возьмём 9096.
-        // Сообщение в журнале ругалось на порт, до которого никому нет дела,
-        // а человек эти секунды смотрел на кольцо.
-        //
-        // SOCKS Xray с 3.4 на случайном порту — ждать его освобождения не
-        // нужно вовсе. Но брошенный прошлый Xray всё равно гасим: он жрёт
-        // память и продолжает ходить в старую ноду.
-        if (xrayConfig == null) return
         val n = com.zen.blaster.core.XrayEngine.reapOrphans()
         if (n > 0) say("♻️ Погасил брошенный Xray от прошлого запуска ($n)")
     }
@@ -604,7 +650,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         raceWinner = ""
         xrayParked = false
         xrayState = 0
-        xrayDeaths.clear()
+        synchronized(xrayDeaths) { xrayDeaths.clear() }
         xrayGaveUp = false
         com.zen.blaster.core.CoreTrail.reset()
         lineTarget(config, xrayConfig).let { attemptHost = it?.host.orEmpty(); attemptPort = it?.port ?: -1 }
@@ -813,6 +859,12 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 failStop = true
                 Stats.stage.value = "Канал пока не ответил — пробую дальше…"
                 onState?.invoke(false)
+                // Без UI (старт из плитки/always-on) каскад некому крутить —
+                // повторяем с backoff сами, чтобы killSwitch не запер телефон навсегда.
+                if (onState == null && com.zen.blaster.core.Prefs(this).killSwitch &&
+                    com.zen.blaster.core.Prefs(this).autoReconnect) {
+                    reconnect()
+                }
                 return
             }
             if (!alive(gen)) return
@@ -1103,8 +1155,10 @@ class ZenVpnService : VpnService(), PlatformInterface {
         everUp = false
         held = false; silenceSince = 0L; netDeadSaid = false
         lastNotifKey = ""
-        // Снимаем авто-сброс DNS при смене сети: без туннеля он ни к чему.
+        // Снимаем авто-сброс DNS и монитор сети при остановке, чтобы не держать
+        // ссылку на сервис между stopVpn() и onDestroy().
         com.zen.blaster.core.DnsCacheManager.stopWatching(this)
+        closeDefaultInterfaceMonitor(null)
         up = false
         active = false
         releaseAwake()
@@ -1138,7 +1192,12 @@ class ZenVpnService : VpnService(), PlatformInterface {
     override fun onDestroy() {
         com.zen.blaster.core.Bypass.protector = null
         com.zen.blaster.core.Bypass.protectorUdp = null
-        stopVpn(); super.onDestroy()
+        if (com.zen.blaster.core.DnsCacheManager.onLog === ownDnsLog) {
+            com.zen.blaster.core.DnsCacheManager.onLog = null
+        }
+        closeDefaultInterfaceMonitor(null)
+        stopVpn()
+        super.onDestroy()
     }
     override fun onRevoke() { failStop = false; stopVpn(); super.onRevoke() }
 
@@ -1175,7 +1234,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         statsTag = proxyTag
         statsRunning = true
         val sg = statsGen.incrementAndGet()
-        txSnap = -1L; rxSnap = -1L; seenAt.clear(); connBytes.clear()
+        txSnap = -1L; seenAt.clear(); connBytes.clear()
         Stats.since.value = System.currentTimeMillis()
         com.zen.blaster.core.RadioKeeper.start(this) { say(it) }
 
@@ -1302,8 +1361,10 @@ class ZenVpnService : VpnService(), PlatformInterface {
                                 com.zen.blaster.core.Blackbox.note("🔀 Xray умер под туннелем — трафик на sing-box той же ноды")
                             }
                             parkXray()
-                        } else if (xrayDeaths.size >= 3 &&
-                                   android.os.SystemClock.elapsedRealtime() - xrayDeaths.first() < 60_000) {
+                        } else if (synchronized(xrayDeaths) {
+                                xrayDeaths.size >= 3 &&
+                                    android.os.SystemClock.elapsedRealtime() - xrayDeaths.first() < 60_000
+                            }) {
                             // Три смерти за минуту — Xray с этим конфигом не живёт
                             // (битый конфиг, код 23). Перезапуск по кругу только
                             // жжёт батарею; дальше — обычный путь сторожа.
@@ -1313,8 +1374,10 @@ class ZenVpnService : VpnService(), PlatformInterface {
                                 com.zen.blaster.core.Blackbox.note("❌ Xray с этим конфигом не живёт: ${XrayEngine.lastError}")
                             }
                         } else {
-                            xrayDeaths.addLast(android.os.SystemClock.elapsedRealtime())
-                            while (xrayDeaths.size > 3) xrayDeaths.removeFirst()
+                            synchronized(xrayDeaths) {
+                                xrayDeaths.addLast(android.os.SystemClock.elapsedRealtime())
+                                while (xrayDeaths.size > 3) xrayDeaths.removeFirst()
+                            }
                             say("♻️ Процесс Xray завершился — поднимаю его заново, туннель не трогаю")
                             com.zen.blaster.core.Blackbox.note("♻️ Xray умер под туннелем — перезапуск на порту ${XrayEngine.port}")
                             XrayEngine.respawn(this, xc) { m -> sayCore(m) }
@@ -1583,7 +1646,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
 
     private fun stopStats() {
         statsRunning = false; Stats.reset()
+        statsTag = "proxy"
         statsGen.incrementAndGet(); pingWake.release()
+        synchronized(xrayDeaths) { xrayDeaths.clear() }
+        synchronized(kickLock) {
+            kickedIds.clear(); kickTimes.clear(); kickWait.clear(); kickHostsNow.clear()
+            kickN = 0; kickRevived = 0; kickDead = 0
+        }
         unlockRx?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
         unlockRx = null
         com.zen.blaster.core.RadioKeeper.stop()
@@ -1630,7 +1699,6 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // (немые все), мёртв ли выход сервера или режут отдельные направления
     // (немые часть).
     @Volatile private var txSnap = -1L
-    @Volatile private var rxSnap = -1L
     @Volatile private var txGrewAt = 0L
     @Volatile private var rxGrewAt = 0L
     @Volatile private var lastFlowDump = 0L
@@ -1666,7 +1734,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         val ids = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id") }.toSet()
         ids.forEach { seenAt.putIfAbsent(it, now) }
         seenAt.keys.retainAll(ids)
-        if (txSnap < 0) { txSnap = 0; rxSnap = 0; txGrewAt = now; rxGrewAt = now; return }
+        if (txSnap < 0) { txSnap = 0; txGrewAt = now; rxGrewAt = now; return }
         if (txUp) txGrewAt = now
         if (rxUp) rxGrewAt = now
         if (turboOn) kickMute(arr, tag, now, cur, ids)
@@ -1700,6 +1768,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // даже если телефон простаивает и байты ни к кому не текут.
     @Volatile private var probeOkAt = 0L
     private val KICK_PORTS = setOf("443", "8443", "853", "993", "995", "465", "5228", "5223")
+    private val kickLock = Any()
     private val kickedIds = HashMap<String, Long>()
     private val kickTimes = HashMap<String, ArrayDeque<Long>>()
     private val kickWait = HashMap<String, Long>()      // хост → когда пнули (ждём, оживёт ли)
@@ -1709,7 +1778,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     private var kickMobile = true; private var kickMobileAt = 0L
 
     private fun kickMute(arr: org.json.JSONArray, tag: String, now: Long,
-                         cur: Map<String, Pair<Long, Long>>, ids: Set<String>) {
+                         cur: Map<String, Pair<Long, Long>>, ids: Set<String>) = synchronized(kickLock) {
         kickedIds.keys.retainAll(ids)
         if (now - kickMobileAt > 10_000L) {
             kickMobile = try { com.zen.blaster.core.NetInfo.snapshot(this).mobile } catch (_: Throwable) { true }
@@ -2018,10 +2087,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 try { b.addDisallowedApplication(p) } catch (_: Exception) {}
             b.setBlocking(false)
             val pfd = b.establish() ?: return false
-            try { tunFd?.close() } catch (_: Exception) {}
-            tunFd = pfd
-            blackholeUp = true
-            blackholeAt = System.currentTimeMillis()
+            synchronized(tunLock) {
+                try { tunFd?.close() } catch (_: Exception) {}
+                tunFd = pfd
+                blackholeUp = true
+                blackholeAt = System.currentTimeMillis()
+                blackholeGen.incrementAndGet()
+            }
             blocked = true
             Stats.blocked.value = true
             say("🔒 ${if (reason.startsWith("Kill") || reason.startsWith("Переподключение")) reason else "Kill switch: $reason"} — трафик заблокирован")
@@ -2228,6 +2300,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     }
 
     private fun reconnect() {
+        if (!reconnecting.compareAndSet(false, true)) return
         val prefs = com.zen.blaster.core.Prefs(this)
         up = false        // шторка — сразу «Переподключаюсь», а не «Подключено»
         // СБРОС КЕША АДРЕСОВ ПРИ ПЕРЕПОДКЛЮЧЕНИИ.
@@ -2249,15 +2322,23 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // всегда. Без kill switch — не дольше 90 с: не вернулась нода за это
         // время — выпускаем трафик и говорим об этом (человек не просил держать
         // его без связи); с kill switch — держим, как и раньше, до конца.
-        if (raiseBlackhole(if (prefs.killSwitch) "Kill switch: переподключение"
-                else "Переподключение: окно закрыто, пока туннель не встанет (≤90 с)") && !prefs.killSwitch) {
+        val bhRaised = raiseBlackhole(if (prefs.killSwitch) "Kill switch: переподключение"
+                else "Переподключение: окно закрыто, пока туннель не встанет (≤90 с)")
+        if (bhRaised && !prefs.killSwitch) {
+            val bhEpoch = blackholeGen.get()
             kotlin.concurrent.thread(name = "zen-blackhole-release", isDaemon = true) {
                 Thread.sleep(90_000L)
-                if (blackholeUp && !up && System.currentTimeMillis() - blackholeAt >= 89_000L &&
-                    !com.zen.blaster.core.Prefs(this).killSwitch) {
-                    blackholeUp = false; blocked = false; Stats.blocked.value = false
-                    try { tunFd?.close() } catch (_: Exception) {}
-                    tunFd = null
+                val released = synchronized(tunLock) {
+                    if (blackholeGen.get() == bhEpoch && blackholeUp && !up &&
+                        System.currentTimeMillis() - blackholeAt >= 89_000L &&
+                        !com.zen.blaster.core.Prefs(this).killSwitch) {
+                        blackholeUp = false; blocked = false; Stats.blocked.value = false
+                        try { tunFd?.close() } catch (_: Exception) {}
+                        tunFd = null
+                        true
+                    } else false
+                }
+                if (released) {
                     say("🔓 Туннель не вернулся за 90 с — выпускаю трафик в обычную сеть (kill switch выключен). " +
                         "Пробую подняться дальше")
                     com.zen.blaster.core.Blackbox.note("🔓 окно переподъёма открыто через 90 с — kill switch выкл")
@@ -2265,6 +2346,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             }
         }
         if (!prefs.autoReconnect) {
+            reconnecting.set(false)
             if (prefs.killSwitch) {
                 say("↺ Автоподключение выключено, но kill switch держит трафик закрытым")
                 say("   Отключить и выпустить трафик — кнопкой в приложении.")
@@ -2283,6 +2365,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         certStreak = if (certHit) certStreak + 1 else 0
         certHit = false
         if (certStreak >= 3) {
+            reconnecting.set(false)
             say("⛔ Нода не принимает соединение: сервер ждёт $certReal, а в подписке имя $certWant.")
             say("   Повтором это не лечится — обновите подписку или выберите другую ноду.")
             com.zen.blaster.core.Blackbox.note("⛔ сторож остановлен: $certStreak возврата подряд — " +
@@ -2295,6 +2378,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             stopVpn(); return
         }
         if (reconnects >= 5 && !everUp) {
+            reconnecting.set(false)
             say("❌ Пять неудачных попыток подряд — сдаюсь, смените сервер")
             if (prefs.killSwitch) {
                 say("🔒 Kill switch включён — трафик остаётся заблокированным")
@@ -2332,8 +2416,9 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // выбрали при сборке, и без подмены мы стучались бы одним и тем же
         // приветствием после каждого обрыва.
         kotlin.concurrent.thread(name = "zen-reconnect", isDaemon = true) {
+            try {
             // Гасим всё старое и держим паузу: сети нужно время встать.
-            statsRunning = false
+            stopStats()
             epoch.incrementAndGet()
             closeBox(takeBox(), 4_000)
             ByeDpi.stop(); XrayEngine.stop()
@@ -2341,32 +2426,19 @@ class ZenVpnService : VpnService(), PlatformInterface {
             // его уже ПОСЛЕ того, как поднимется новый, и убьёт свежий туннель.
             //
             // Исключение — поднятый глухой туннель kill switch: его закрывать
-            // нельзя, он и есть защита на время паузы. Его сменит establish()
-            // настоящего туннеля, а замена интерфейса щели не оставляет.
-            if (!blackholeUp) {
-                try { tunFd?.close() } catch (_: Exception) {}
-                tunFd = null
+            // нельзя, он и есть защита на время паузы (и при включённом killSwitch
+            // не закрываем tunFd даже если raiseBlackhole не смог пересоздать).
+            synchronized(tunLock) {
+                if (!blackholeUp && !prefs.killSwitch) {
+                    try { tunFd?.close() } catch (_: Exception) {}
+                    tunFd = null
+                }
             }
             running = false
             Stats.stage.value = "Переподключаюсь (попытка $reconnects)…"
-            // Пауза с разбросом, а не ровно 1,5 / 3 / 4,5 секунды.
-            //
-            // Оператор, который гасит сессию за туннель, видит и то, КАК мы
-            // возвращаемся. Ответ через одинаковый интервал — сам по себе
-            // почерк: ровный ритм переподключений не встречается у обычного
-            // приложения. Разброс до половины паузы стоит нам ничего, а
-            // ритм ломает.
-            //
-            // Шаг растёт, но не бесконечно: попытки теперь не кончаются, и без
-            // потолка пауза дошла бы до часов — человек остался бы с закрытым
-            // трафиком и без связи, formально «на связи». Потолок 8 шагов ≈ 12 с
-            // ожидания плюс разброс.
             val step = reconnects.coerceAtMost(8)
             Thread.sleep(1500L * step + (0..750L * step).random())
 
-            // Другая нода — здесь, в своём потоке: выбор с проверкой
-            // кандидатов занимает до 16 с сети, а reconnect() зовут и из
-            // потока логов ядра, который держать нельзя.
             if (everUp) switchNodeIfStuck(prefs)
             val cfg = com.zen.blaster.core.PdpGuard.freshenFingerprint(prefs.lastConfig)
             val dpi = prefs.lastDpi
@@ -2376,9 +2448,6 @@ class ZenVpnService : VpnService(), PlatformInterface {
 
             starting.set(false)
             val gen = epoch.incrementAndGet()
-            // Возврат после обрыва — такая же попытка, как первая, и разбирать
-            // её надо отдельной записью: у неё своя обстановка (сеть уже могла
-            // смениться) и свой исход.
             com.zen.blaster.core.Blackbox.session(
                 Stats.server.value,
                 listOf(
@@ -2390,13 +2459,11 @@ class ZenVpnService : VpnService(), PlatformInterface {
                             " · ${com.zen.blaster.core.PdpGuard.lastVerdict}" else "")
                 )
             )
-            // Счётчик здесь НЕ обнуляем: при удаче его обнуляет сам подъём
-            // (там, где канал проверен). Здесь стояло «if (running)
-            // reconnects = 0» — а при провале startVpnBlocking успевает сам
-            // позвать reconnect(), тот прибавляет счётчик, и этот поток тут же
-            // его стирал. Журнал 05–06.11: 3957 попыток подряд на одну ноду
-            // каждые 2–3 с, все — «попытка 0 из 5», пауза так и не росла.
+            reconnecting.set(false)
             startVpnBlocking(cfg, dpi, strat, gen)
+            } finally {
+                reconnecting.set(false)
+            }
         }
     }
 
@@ -2544,13 +2611,16 @@ class ZenVpnService : VpnService(), PlatformInterface {
             Thread.sleep(4000)             // дать туннелю разогнаться
             // Писать — в журнал сервиса. Кнопка в приложении перенаправляет
             // этот вывод на экран, и последний назначивший побеждает.
-            com.zen.blaster.core.DnsCacheManager.onLog = { msg -> say(msg) }
-            val r = com.zen.blaster.core.DnsCacheManager.checkHealth()
-            val prefs = com.zen.blaster.core.Prefs(this)
-            if (r.operatorLies > 0 &&
-                prefs.dnsProvider == com.zen.blaster.core.DnsChoice.SYSTEM) {
-                say("⚠️ Оператор подменяет DNS, а у вас выбран «Системный».")
-                say("   Адреса нод спрашиваются у него — выберите любой другой резолвер.")
+            com.zen.blaster.core.DnsCacheManager.onLog = ownDnsLog
+            val p = com.zen.blaster.core.Prefs(this)
+            if (p.dnsProvider == com.zen.blaster.core.DnsChoice.SYSTEM) {
+                val r = com.zen.blaster.core.DnsCacheManager.checkHealth(checkOperator = true)
+                if (r.operatorLies > 0) {
+                    say("⚠️ Оператор подменяет DNS, а у вас выбран «Системный».")
+                    say("   Адреса нод спрашиваются у него — выберите любой другой резолвер.")
+                }
+            } else {
+                com.zen.blaster.core.DnsCacheManager.checkHealth(checkOperator = false)
             }
             val spoof = com.zen.blaster.core.Resolver.lastSpoof
             if (spoof.isNotEmpty()) {
@@ -2967,7 +3037,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
             var shown = ""
             while (true) {
                 if (!alive(gen)) return -1
-                if (!com.zen.blaster.core.LightHello.pqNow && (xrayRealCertSaid || realityRejectSaid) && first.isEmpty()) {
+                if (!com.zen.blaster.core.LightHello.pqNow && xrayRealCertSaid && realityRejectSaid && first.isEmpty()) {
                     return -1
                 }
                 val now = System.currentTimeMillis()
@@ -3189,16 +3259,29 @@ class ZenVpnService : VpnService(), PlatformInterface {
         val pfd = b.establish() ?: run { Thread.sleep(1000); b.establish() }
             ?: throw IllegalStateException("establish() null — нет разрешения VPN?")
         // Настоящий туннель заменил глухой — защита больше не «висит».
-        if (blackholeUp) {
-            blackholeUp = false; blocked = false; Stats.blocked.value = false
-            say("🔓 Туннель поднят — трафик снова идёт")
+        synchronized(tunLock) {
+            if (blackholeUp) {
+                blackholeUp = false; blocked = false; Stats.blocked.value = false
+                blackholeGen.incrementAndGet()
+                say("🔓 Туннель поднят — трафик снова идёт")
+            }
+            try { tunFd?.close() } catch (_: Exception) {}
+            tunFd = pfd
         }
-        tunFd = pfd
         return pfd.fd
     }
 
     // Защита исходящего сокета ядра от зацикливания в туннеле.
-    override fun autoDetectInterfaceControl(fd: Int) { protect(fd) }
+    @Volatile private var lastProtectWarnAt = 0L
+    override fun autoDetectInterfaceControl(fd: Int) {
+        if (!protect(fd)) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastProtectWarnAt > 10_000L) {
+                lastProtectWarnAt = now
+                say("⚠️ protect($fd) вернул false — возможна петля сокета ядра")
+            }
+        }
+    }
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
     // useProcFS() убран из PlatformInterface в libbox 1.14.4 (сверка javap 31.10.2026).
     override fun underNetworkExtension(): Boolean = false
@@ -3238,35 +3321,6 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // /etc/resolv.conf, которого на телефоне нет, и имена не разрешаются.
     // Спрашиваем ФИЗИЧЕСКУЮ сеть, а не сеть по умолчанию: пока поднят
     // туннель, сеть по умолчанию для нас — он сам, и запрос ушёл бы по кругу.
-    private val localDns = object : LocalDNSTransport {
-        override fun raw(): Boolean = false
-        override fun exchange(ctx: ExchangeContext?, message: ByteArray?) {
-            throw UnsupportedOperationException("raw")
-        }
-        override fun lookup(ctx: ExchangeContext?, network: String?, domain: String?) {
-            ctx ?: return
-            val name = domain.orEmpty().trimEnd('.')
-            // Физической сети нет — честно «сервер недоступен» (SERVFAIL).
-            // Спросить сеть по умолчанию нельзя: при туннеле это он сам, и
-            // запрос вернулся бы в ядро по кругу.
-            val net = com.zen.blaster.core.Resolver.physical()
-            if (net == null) { ctx.errorCode(2); return }
-            val all = try {
-                net.getAllByName(name)
-            } catch (_: java.net.UnknownHostException) {
-                ctx.errorCode(3)                       // NXDOMAIN
-                return
-            }
-            val want = all.filter {
-                when (network) {
-                    "ip4" -> it is java.net.Inet4Address
-                    "ip6" -> it is java.net.Inet6Address
-                    else -> true
-                }
-            }
-            ctx.success(want.joinToString("\n") { it.hostAddress?.substringBefore('%').orEmpty() })
-        }
-    }
     override fun localDNSTransport(): LocalDNSTransport = localDns
 
     // Перечисление сетевых интерфейсов для ядра.
@@ -3308,7 +3362,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     val len = ia.networkPrefixLength.toInt()
                     if (len < 0) null else "$host/$len"
                 }
-                box.addresses = StringList(addrs)
+                box.addresses = BoxCore.Strings(addrs)
                 // Флаги в формате Go net.Flags — БЕЗ FlagUp(1) ядро считает
                 // интерфейс нерабочим → "no available network interface".
                 var flags = 0
@@ -3320,7 +3374,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 box.flags = flags
                 val m = meta[ni.name]
                 box.type = m?.type ?: Libbox.InterfaceTypeOther
-                box.setDNSServer(StringList(m?.dns ?: emptyList()))
+                box.setDNSServer(BoxCore.Strings(m?.dns ?: emptyList()))
                 box.metered = m?.metered ?: false
                 list.add(box)
             }
@@ -3348,15 +3402,21 @@ class ZenVpnService : VpnService(), PlatformInterface {
     // официальном клиенте sing-box.
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
         if (listener == null) return
+        closeDefaultInterfaceMonitor(null)
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        monitorHandler = h
         val cb = object : ConnectivityManager.NetworkCallback() {
             @Volatile var current: String = ""
             override fun onAvailable(network: Network) = report(network, cm.getLinkProperties(network))
             override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = report(network, lp)
             override fun onLost(network: Network) {
                 // Сеть ушла — пусть ядро не держится за мёртвый интерфейс.
-                current = ""
-                currentNet = null
-                try { listener.updateDefaultInterface("", -1, false, false) } catch (_: Exception) {}
+                if (currentNet == network || currentNet == null) {
+                    current = ""
+                    currentNet = null
+                    try { setUnderlyingNetworks(null) } catch (_: Exception) {}
+                    try { listener.updateDefaultInterface("", -1, false, false) } catch (_: Exception) {}
+                }
             }
             @Volatile var currentNet: Network? = null
             @Volatile var lastNet: Network? = null
@@ -3413,7 +3473,6 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     com.zen.blaster.core.Blackbox.note("♻️ Сеть сменилась ($name) — сбросил соединения ядра")
                 }
             }
-            private val h = android.os.Handler(android.os.Looper.getMainLooper())
             private fun alive(n: Network?): Boolean = n != null && try {
                 cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
                     cm.getLinkProperties(n) != null
@@ -3440,9 +3499,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         try {
-            val h = android.os.Handler(android.os.Looper.getMainLooper())
             if (Build.VERSION.SDK_INT >= 31) cm.registerBestMatchingNetworkCallback(req, cb, h)
-            else cm.requestNetwork(req, cb, h)
+            else cm.registerNetworkCallback(req, cb, h)
             // Первый отчёт — сразу, не дожидаясь системы: ядро стартует
             // прямо сейчас, и без интерфейса его первые соединения пропадут.
             com.zen.blaster.core.Resolver.physical()?.let { n -> cb.onAvailable(n) }
@@ -3453,17 +3511,13 @@ class ZenVpnService : VpnService(), PlatformInterface {
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+        monitorHandler?.removeCallbacksAndMessages(null)
+        monitorHandler = null
         netCallback?.let { try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {} }
         netCallback = null
     }
 
     // Итераторы для контракта libbox.
-    private class StringList(private val items: List<String>) : StringIterator {
-        private var i = 0
-        override fun hasNext() = i < items.size
-        override fun next(): String = items[i++]
-        override fun len() = items.size
-    }
     private class NetIfaceList(private val items: List<io.nekohasekai.libbox.NetworkInterface>) : NetworkInterfaceIterator {
         private var i = 0
         override fun hasNext() = i < items.size
@@ -3477,19 +3531,25 @@ class ZenVpnService : VpnService(), PlatformInterface {
 
     // WAKELOCK, пока туннель работает (см. Prefs.holdAwake): HyperOS иначе
     // усыпляет процесс, и туннель «замирает» в кармане.
+    private val wakeLock = Any()
     private var wake: android.os.PowerManager.WakeLock? = null
     private fun holdAwake() {
-        if (!com.zen.blaster.core.Prefs(this).holdAwake || wake?.isHeld == true) return
-        try {
-            wake = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
-                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ZenNitro:tunnel")
-                .apply { setReferenceCounted(false); acquire() }
-            com.zen.blaster.core.Blackbox.note("🔋 держу телефон бодрствующим, пока работает туннель")
-        } catch (_: Throwable) {}
+        if (!com.zen.blaster.core.Prefs(this).holdAwake) return
+        synchronized(wakeLock) {
+            if (wake?.isHeld == true) return
+            try {
+                wake = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ZenNitro:tunnel")
+                    .apply { setReferenceCounted(false); acquire(12 * 60 * 60_000L) }
+                com.zen.blaster.core.Blackbox.note("🔋 держу телефон бодрствующим, пока работает туннель")
+            } catch (_: Throwable) {}
+        }
     }
     private fun releaseAwake() {
-        try { wake?.let { if (it.isHeld) it.release() } } catch (_: Throwable) {}
-        wake = null
+        synchronized(wakeLock) {
+            try { wake?.let { if (it.isHeld) it.release() } } catch (_: Throwable) {}
+            wake = null
+        }
     }
 
     // Работает ли туннель прямо сейчас (канал проверен и не сорвался).

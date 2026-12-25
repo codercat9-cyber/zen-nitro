@@ -293,13 +293,13 @@ object ConfigBuilder {
         val rules = JSONArray()
             .put(JSONObject().put("action", "sniff"))
             .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+        // Свой список «Блокировать» — первым, даже раньше ip_is_private и Google/IPv6.
+        userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
         // Фрагментацию TLS обеспечивает ByeDPI (DPI-щит), поэтому
         // здесь её не дублируем.
-            .put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
-        // Свои списки: блок → через туннель → напрямую (как «Блок → Прокси →
-        // Напрямую» у INCY). Блок — первым, раньше даже Google через IPv6:
-        // что человек запретил, не открывается ни в каком режиме.
-        userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
+        rules.put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
+        // Через туннель — раньше aiRoute=direct и обхода РУ: человек сказал явно.
+        if (useVpn) userRule(userProxy)?.let { rules.put(it.put("outbound", finalTag)) }
         // Явный выбор маршрута ИИ/Gemini (как в Karing): напрямую мимо туннеля.
         if (useVpn && !proxyMode && aiRoute == "direct")
             rules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE)).put("outbound", "direct"))
@@ -332,9 +332,6 @@ object ConfigBuilder {
         // unreachable» и «i/o timeout» до адресов Google. Адреса IPv6
         // приложения берут мимо нашего DNS (свой DoH, частный DNS системы).
         // Отказ сразу (RST / ICMP unreachable) — и они без паузы идут по IPv4.
-        // Защищаем DoT (TCP/853) через туннель: защита от перехвата/блокировки DNS.
-        if (useVpn && !proxyMode)
-            rules.put(JSONObject().put("network", "tcp").put("port", 853).put("outbound", finalTag))
         if (ds == "ipv4_only")
             rules.put(JSONObject().put("ip_version", 6).put("action", "reject"))
         // ИИ-выход (режим AI_MODE): нейросети Google — через ноду, которую Google
@@ -343,20 +340,17 @@ object ConfigBuilder {
         if (ai.isNotEmpty()) rules.put(JSONObject().put("clash_mode", AI_MODE)
             .put("domain_suffix", JSONArray(AI_GOOGLE)).put("outbound", AI_EXIT)
             .also { if (blockQuic && ai.any { !it.quic() }) it.put("network", "tcp") })
-        // Через туннель — раньше обхода РУ: человек сказал явно.
-        if (useVpn) userRule(userProxy)?.let { rules.put(it.put("outbound", finalTag)) }
         userRule(userDirect)?.let { rules.put(it.put("outbound", "direct")) }
-        // РАНЬШЕ РУ-домены уходили мимо туннеля ВСЕГДА, даже с выключенной
-        // гео-маршрутизацией — из-за этого сайты видели настоящий IP и страну.
-        // Теперь это делается только по явному согласию (переключатель в
-        // настройках), иначе весь трафик идёт в туннель без исключений.
-        if (geoRouting)
-            rules.put(JSONObject().put("domain_suffix", JSONArray(RU)).put("outbound", "direct"))
-
+        // Защищаем DoT (TCP/853) и DoQ (UDP/853) через туннель, не перебивая userDirect.
+        if (useVpn && !proxyMode) {
+            rules.put(JSONObject().put("network", "tcp").put("port", 853).put("outbound", finalTag))
+            rules.put(JSONObject().put("network", "udp").put("port", 853).put("outbound", finalTag))
+        }
         // Гео-правила — ТОЛЬКО из локальных файлов (лежат в assets, распакованы в filesDir).
         // Удалённая загрузка на старте вешала ядро: DNS query loopback / context canceled,
         // потому что чтобы скачать через прокси, нужен DNS, а DNS идёт через прокси.
         val ruleSet = JSONArray()
+        var ruRuleSet = emptyList<String>()
         if ((geoRouting || adBlock) && geoDir != null) {
             val have = mutableListOf<String>()
             for (tag in listOf("geosite-ru", "geoip-ru", "geosite-ads")) {
@@ -366,12 +360,19 @@ object ConfigBuilder {
                 ruleSet.put(JSONObject().put("type", "local").put("tag", tag)
                     .put("format", "binary").put("path", f.absolutePath))
             }
-            val ru = have.filter { it == "geosite-ru" || it == "geoip-ru" }
-            if (geoRouting && ru.isNotEmpty())
-                rules.put(JSONObject().put("rule_set", JSONArray(ru)).put("outbound", "direct"))
+            ruRuleSet = have.filter { it == "geosite-ru" || it == "geoip-ru" }
+            // Блок рекламы ставим раньше RU-обхода, иначе реклама на РУ-сайтах не режется.
             if (adBlock && have.contains("geosite-ads"))
                 rules.put(JSONObject().put("rule_set", JSONArray().put("geosite-ads")).put("action", "reject"))
         }
+        // РАНЬШЕ РУ-домены уходили мимо туннеля ВСЕГДА, даже с выключенной
+        // гео-маршрутизацией — из-за этого сайты видели настоящий IP и страну.
+        // Теперь это делается только по явному согласию (переключатель в
+        // настройках), иначе весь трафик идёт в туннель без исключений.
+        if (geoRouting)
+            rules.put(JSONObject().put("domain_suffix", JSONArray(RU)).put("outbound", "direct"))
+        if (geoRouting && ruRuleSet.isNotEmpty())
+            rules.put(JSONObject().put("rule_set", JSONArray(ruRuleSet)).put("outbound", "direct"))
 
         // QUIC — ОТКАЗ СРАЗУ, ЕСЛИ НОДА НА TCP.
         //
@@ -504,7 +505,7 @@ object ConfigBuilder {
             if (aiRoute == "auto") dnsRules.put(JSONObject().put("clash_mode", GOOGLE6_MODE)
                 .put("domain_suffix", JSONArray(GOOGLE)).put("query_type", JSONArray().put("A"))
                 .put("server", "fakeip").put("rewrite_ttl", 1))
-            if (ai.isNotEmpty() || aiRoute == "fakeip") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
+            if ((ai.isNotEmpty() && useFakeIp) || aiRoute == "fakeip") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
                 .put("query_type", JSONArray().put("A"))
                 .put("server", "fakeip").put("rewrite_ttl", 1))
             if (aiRoute == "direct") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
@@ -630,8 +631,12 @@ object ConfigBuilder {
         // все приложения телефона, и без пароля любое узнает через него адрес
         // выхода. Один вход на порт — раздача на ПК покрывает и локальный.
         // Без своего пароля — как раньше: пароль раздачи, если он есть.
-        val (pu, pp) = if (lanProxy || localPass.isEmpty()) lanUser.ifEmpty { "zen" } to lanPass
+        val (pu, pp) = if (lanProxy) lanUser.ifEmpty { "zen" } to lanPass
                        else localUser to localPass
+        if (lanProxy && pp.isEmpty()) {
+            // Запрещаем открытый ретранслятор 0.0.0.0 без пароля.
+            throw IllegalArgumentException("Раздача на компьютер требует непустой пароль (lanPass)")
+        }
         if (pp.isNotEmpty())
             mixed.put("users", JSONArray().put(JSONObject().put("username", pu).put("password", pp)))
 
@@ -671,8 +676,7 @@ object ConfigBuilder {
                     .put("enabled", true).put("path", "fakeip.db").put("store_fakeip", true)) })
     }
 
-    private fun isIpLiteral(s: String): Boolean =
-        s.isNotEmpty() && (s[0].isDigit() || s.contains(':'))
+    private fun isIpLiteral(s: String): Boolean = Resolver.isIpLiteral(s)
 
     // ---------------------------------------------------- БЕЛЫЕ СПИСКИ
     //
@@ -706,10 +710,10 @@ object ConfigBuilder {
     //   • никакой цепочки через ByeDPI: он корёжит то самое приветствие,
     //     которое мы старательно делаем похожим на обычный сайт;
     //   • проверка имени в сертификате снята — иначе подменённое имя не пройдёт.
-    private fun hardenTls(tls: JSONObject) {
+    private fun hardenTls(tls: JSONObject, allowInsecure: Boolean) {
         tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", "chrome"))
         tls.put("alpn", JSONArray().put("h2").put("http/1.1"))
-        tls.put("insecure", true)
+        if (allowInsecure) tls.put("insecure", true)
     }
 
     private fun buildOutbound(n: Node, ds: String, chainViaDpi: Boolean,
@@ -772,10 +776,10 @@ object ConfigBuilder {
                     // Имя в сертификате теперь заведомо не совпадёт с подставленным.
                     if (front || n.insecure) tls.put("insecure", true)
                     // Аварийная нода — поверх всего кладём консервативный профиль.
-                    if (n.wl) hardenTls(tls)
+                    if (n.wl) hardenTls(tls, allowInsecure = front || n.insecure)
                     out.put("tls", tls)
                 }
-                if (n.flow.isNotEmpty()) out.put("flow", n.flow)
+                if (n.type == "VLESS" && n.flow.isNotEmpty()) out.put("flow", n.flow)
                 if (n.transport.isNotEmpty() && n.transport != "tcp") {
                     // XHTTP/mKCP сюда не доходят — их забирает Xray (см. XrayEngine).
                     // Имена транспортов в sing-box: http, ws, grpc, httpupgrade, quic.
@@ -881,10 +885,37 @@ object ConfigBuilder {
                     .apply { if (n.insecure) put("insecure", true) })
             }
             "Trojan" -> {
-                out.put("type", "trojan").put("password", n.password)
-                out.put("tls", JSONObject().put("enabled", true)
-                    .put("server_name", n.sni.ifEmpty { n.addr })
-                    .put("utls", JSONObject().put("enabled", true).put("fingerprint", pickFingerprint())))
+                val front = frontable(n, frontDomain)
+                val sni = if (front) frontDomain
+                          else n.sni.ifEmpty { if (n.host.isNotEmpty()) n.host else n.addr }
+                val useFp = if (armor && fp.isNotEmpty()) fp else n.fp.ifEmpty { "edge" }
+                val tls = JSONObject().put("enabled", true)
+                    .put("server_name", sni)
+                    .put("utls", JSONObject().put("enabled", true).put("fingerprint", useFp))
+                if (n.alpn.isNotEmpty()) tls.put("alpn", JSONArray(n.alpn.split(",")))
+                if (front || n.insecure) tls.put("insecure", true)
+                if (n.wl) hardenTls(tls, allowInsecure = front || n.insecure)
+                out.put("type", "trojan").put("password", n.password).put("tls", tls)
+                if (n.transport.isNotEmpty() && n.transport != "tcp") {
+                    val kind = when (n.transport.lowercase()) {
+                        "h2", "http" -> "http"
+                        else -> n.transport.lowercase()
+                    }
+                    val t = JSONObject().put("type", kind)
+                    val hostHdr = if (front) frontDomain else n.host
+                    when (kind) {
+                        "ws", "httpupgrade" -> {
+                            t.put("path", n.path.ifEmpty { "/" })
+                            if (hostHdr.isNotEmpty()) t.put("headers", JSONObject().put("Host", hostHdr))
+                        }
+                        "http" -> {
+                            t.put("path", n.path.ifEmpty { "/" })
+                            if (hostHdr.isNotEmpty()) t.put("host", JSONArray().put(hostHdr))
+                        }
+                        "grpc" -> t.put("service_name", n.serviceName.ifEmpty { n.path })
+                    }
+                    out.put("transport", t)
+                }
             }
             "Shadowsocks" -> out.put("type", "shadowsocks").put("method", n.method).put("password", n.password)
         }

@@ -34,19 +34,23 @@ object Transfer {
         .put("antiMl", p.antiMl).put("adBlock", p.adBlock).put("themeId", p.themeId)
         .toString()
 
-    // Автоматическое зеркало подписок и профилей во внешнюю папку приложения:
-    // пустым набором никогда не затираем.
+    // Автоматическое зеркало подписок и профилей во внутренней закрытой папке
+    // приложения (filesDir, не доступно по USB/MTP): пустым набором не затираем.
     fun autoBackup(ctx: Context, p: Prefs = Prefs(ctx)) {
         try {
             if (p.subscriptions().isEmpty() && p.wlLinks().isEmpty() &&
                 p.manualLinks().isEmpty() && p.awgProfiles().isEmpty()) return
-            val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+            val dir = ctx.filesDir
             val out = java.io.File(dir, "zen-auto-backup.json")
             val tmp = java.io.File(dir, "zen-auto-backup.json.tmp")
             tmp.writeText(export(p), Charsets.UTF_8)
             if (!tmp.renameTo(out)) {
                 out.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
                 tmp.delete()
+            }
+            // Подчищаем старый открытый файл из external storage после переноса.
+            ctx.getExternalFilesDir(null)?.let { ext ->
+                runCatching { java.io.File(ext, "zen-auto-backup.json").delete() }
             }
         } catch (_: Throwable) {}
     }
@@ -55,10 +59,16 @@ object Transfer {
         if (p.subscriptions().isNotEmpty() || p.wlLinks().isNotEmpty() ||
             p.manualLinks().isNotEmpty() || p.awgProfiles().isNotEmpty()) false
         else {
-            val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
-            val f = java.io.File(dir, "zen-auto-backup.json")
-            if (f.isFile && f.length() > 10) {
+            val internal = java.io.File(ctx.filesDir, "zen-auto-backup.json")
+            val legacy = ctx.getExternalFilesDir(null)?.let { java.io.File(it, "zen-auto-backup.json") }
+            val f = when {
+                internal.isFile && internal.length() > 10 -> internal
+                legacy != null && legacy.isFile && legacy.length() > 10 -> legacy
+                else -> null
+            }
+            if (f != null) {
                 val (s, a) = import(ctx, f.readText(Charsets.UTF_8))
+                if (f === legacy) runCatching { legacy.delete() }
                 s > 0 || a > 0 || p.wlLinks().isNotEmpty() || p.manualLinks().isNotEmpty()
             } else false
         }

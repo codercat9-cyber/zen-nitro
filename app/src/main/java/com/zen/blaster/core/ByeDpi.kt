@@ -193,16 +193,21 @@ object ByeDpi {
         // Щит встаёт на тот же порт: на него уже смотрит конфиг ядра.
         kotlin.concurrent.thread(name = "dpi-revive", isDaemon = true) {
             Thread.sleep(500)
-            if (!running) return@thread
-            bind()
+            synchronized(this@ByeDpi) {
+                if (!running || conn != null) return@thread
+                bind()
+            }
             if (waitPort()) log("✅ DPI-щит снова в строю")
         }
     }
 
+    @Synchronized
     fun stop() {
         val c = conn
         running = false
         conn = null
+        log = {}
+        intent = null
         if (c != null) try { app?.unbindService(c) } catch (_: Throwable) {}
     }
 }

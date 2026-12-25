@@ -37,7 +37,10 @@ import kotlin.concurrent.thread
 // ============================================================================
 class DpiService : Service() {
 
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun onBind(intent: Intent): IBinder {
+        if (!started.compareAndSet(false, true)) return Binder()
         val engine = intent.getStringExtra(EXTRA_ENGINE) ?: ENGINE_SPARK
         val port = intent.getIntExtra(EXTRA_PORT, 1080)
         val strategy = intent.getIntExtra(EXTRA_STRATEGY, 0)

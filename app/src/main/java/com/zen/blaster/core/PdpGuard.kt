@@ -71,7 +71,11 @@ object PdpGuard {
         var touched = false
         for (i in 0 until outs.length()) {
             val o = outs.optJSONObject(i) ?: continue
-            val utls = o.optJSONObject("tls")?.optJSONObject("utls") ?: continue
+            val tls = o.optJSONObject("tls") ?: continue
+            val utls = tls.optJSONObject("utls") ?: continue
+            // Аварийные (wl) профили и уже выставленный chrome не перетираем.
+            if (tls.optJSONObject("reality")?.optBoolean("enabled") == true && LightHello.pqNow) continue
+            if (utls.optString("fingerprint") == "chrome") continue
             utls.put("fingerprint", ConfigBuilder.pickFingerprint())
             touched = true
         }

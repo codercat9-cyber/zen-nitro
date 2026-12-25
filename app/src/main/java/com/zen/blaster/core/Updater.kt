@@ -34,8 +34,27 @@ object Updater {
         val name: String,       // versionName, для показа человеку
         val notes: String,      // что нового, одной строкой
         val url: String,        // APK под АРХИТЕКТУРУ этого телефона
-        val size: Long          // байт, 0 — если в манифесте не указано
+        val size: Long,         // байт, 0 — если в манифесте не указано
+        val sha256: String = "" // опциональный SHA-256 из update.json
     )
+
+    private fun isSafeHttps(u: String): Boolean = try {
+        val uri = java.net.URI(u.trim())
+        uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+    } catch (_: Throwable) { false }
+
+    private fun sha256Hex(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { inp ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
 
     // Представляемся во ВСЕХ запросах канала, не только в проверке версии.
     //
@@ -88,8 +107,9 @@ object Updater {
     // секунды ожидания ответа сервера.
     fun cached(ctx: Context): Release? {
         val p = Prefs(ctx)
-        if (p.updCode <= myCode(ctx) || p.updUrl.isEmpty()) return null
-        return Release(p.updCode, p.updName, p.updNotes, p.updUrl, p.updSize)
+        if (p.updCode <= myCode(ctx) || p.updUrl.isEmpty() || !isSafeHttps(p.updUrl)) return null
+        val sha = ctx.getSharedPreferences("zen", Context.MODE_PRIVATE).getString("updSha256", "").orEmpty()
+        return Release(p.updCode, p.updName, p.updNotes, p.updUrl, p.updSize, sha)
     }
 
     // Возвращает null, если обновления нет ИЛИ проверять ещё рано.
@@ -155,18 +175,24 @@ object Updater {
 
         val code = o.optInt("versionCode", 0)
         val url = pickApk(o.optJSONObject("apk"))
-        if (code <= myCode(ctx) || url.isEmpty()) {
+        if (code <= myCode(ctx) || url.isEmpty() || !isSafeHttps(url)) {
             // Свежее некуда — стираем прошлое предложение, иначе кнопка
             // «Доступно обновление» останется висеть после установки.
             p.forgetUpdate()
             return@withContext null
         }
 
+        val sha = o.optString("sha256", "").trim().lowercase()
         p.updCode = code
         p.updName = o.optString("versionName", "")
         p.updNotes = o.optString("notes", "")
         p.updUrl = url
         p.updSize = o.optLong("size", 0L)
+        if (sha.length == 64) {
+            ctx.getSharedPreferences("zen", Context.MODE_PRIVATE).edit().putString("updSha256", sha).apply()
+        } else {
+            ctx.getSharedPreferences("zen", Context.MODE_PRIVATE).edit().remove("updSha256").apply()
+        }
         cached(ctx)
     }
 
@@ -205,16 +231,23 @@ object Updater {
         while (it.hasNext()) {
             val name = it.next()
             // Имя приходит снаружи — в каталог выше по дереву оно не уедет.
-            if (name.contains('/') || name.contains("..")) continue
-            val url = files.optString(name, "")
-            if (url.isEmpty()) continue
+            if (name.contains('/') || name.contains('\\') || name.contains("..")) continue
+            val entry = files.opt(name)
+            val url = when (entry) {
+                is JSONObject -> entry.optString("url", "")
+                is String -> entry
+                else -> ""
+            }
+            val wantSha = (entry as? JSONObject)?.optString("sha256", "").orEmpty().lowercase()
+            if (url.isEmpty() || !isSafeHttps(url)) continue
             val tmp = File(dir, "$name.tmp")
             try {
                 http.newCall(Request.Builder().url(url).build()).execute().use { r ->
                     if (!r.isSuccessful) return@use
                     val bytes = r.body?.bytes() ?: return@use
-                    if (bytes.size < 100) return@use          // пустышка вместо правил
+                    if (bytes.size < 100 || bytes.size > 32 * 1024 * 1024) return@use
                     tmp.writeBytes(bytes)
+                    if (wantSha.length == 64 && sha256Hex(tmp) != wantSha) return@use
                     if (tmp.renameTo(File(dir, name))) ok++
                 }
             } catch (_: Exception) {} finally { tmp.delete() }
@@ -244,10 +277,18 @@ object Updater {
     //   • причина нигде не оставалась — теперь каждая неудача в журнале.
     suspend fun download(ctx: Context, rel: Release, onProgress: (Int) -> Unit): File? =
         withContext(Dispatchers.IO) {
+            if (!isSafeHttps(rel.url)) {
+                Blackbox.note("❌ обновление ${rel.name}: небезопасный URL (нужен https://)")
+                return@withContext null
+            }
             val out = apkFile(ctx)
             out.parentFile?.mkdirs()
             val tmp = File(out.parentFile, out.name + ".part")
-            tmp.delete()
+            val meta = File(out.parentFile, out.name + ".url")
+            if (runCatching { meta.readText() }.getOrNull() != rel.url || (rel.size > 0 && tmp.length() > rel.size)) {
+                tmp.delete()
+                runCatching { meta.writeText(rel.url) }
+            }
             var total = rel.size
             var lastErr = ""
             // Сначала напрямую по физической сети — так быстрее всего и не
@@ -267,8 +308,15 @@ object Updater {
                     try {
                         val rb = Request.Builder().url(rel.url)
                         if (have > 0) rb.header("Range", "bytes=$have-")
+                        var restartNeeded = false
                         client.newCall(rb.build()).execute().use { r ->
-                            if (r.code == 416 && have > 0) return@use            // уже всё скачано
+                            if (r.code == 416) {
+                                if (total > 0 && have == total) return@use
+                                tmp.delete()
+                                restartNeeded = true
+                                lastErr = "HTTP 416 с неполным .part — начинаю заново"
+                                return@use
+                            }
                             if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
                             val append = have > 0 && r.code == 206
                             val body = r.body ?: throw java.io.IOException("пустой ответ")
@@ -291,24 +339,32 @@ object Updater {
                                 }
                             }
                         }
-                        if (total <= 0 || tmp.length() >= total) {
+                        if (!restartNeeded && tmp.length() > 0 && (total <= 0 || tmp.length() == total)) {
+                            if (rel.sha256.length == 64 && sha256Hex(tmp) != rel.sha256) {
+                                tmp.delete()
+                                lastErr = "SHA-256 обновления не совпал"
+                                Blackbox.note("❌ обновление ${rel.name}: $lastErr")
+                                return@withContext null
+                            }
                             out.delete()
                             if (!tmp.renameTo(out)) { lastErr = "не удалось сохранить файл"; break }
+                            meta.delete()
                             Blackbox.note("⬇️ обновление ${rel.name} скачано $how" +
                                 (if (attempt > 1 || have > 0) " (с докачкой)" else ""))
                             return@withContext out
                         }
-                        lastErr = "оборвалось на ${tmp.length() / 1024} из ${total / 1024} КБ"
+                        if (!restartNeeded) lastErr = "оборвалось на ${tmp.length() / 1024} из ${total / 1024} КБ"
                     } catch (e: Exception) {
                         lastErr = "${e.javaClass.simpleName}: ${e.message}" +
                             (if (tmp.length() > 0) " · есть ${tmp.length() / 1024} КБ" else "")
                     }
                     Blackbox.note("⬇️ обновление $how, попытка $attempt: $lastErr")
-                    Thread.sleep(1500)
+                    kotlinx.coroutines.delay(1500)
                 }
             }
             Blackbox.note("❌ обновление ${rel.name} не скачалось: $lastErr")
             tmp.delete()
+            meta.delete()
             null
         }
 }

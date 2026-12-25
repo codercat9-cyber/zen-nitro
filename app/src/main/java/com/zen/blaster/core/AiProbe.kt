@@ -30,8 +30,8 @@ object AiProbe {
     // запроса Cloudflare не отдаёт — 403), без пауз, читаем, сколько дают.
     private fun steady(durSec: Int, stop: () -> Boolean): Run {
         val per = LongArray(durSec)
-        val t0 = System.currentTimeMillis()
-        fun sec() = ((System.currentTimeMillis() - t0) / 1000).toInt()
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        fun sec() = ((android.os.SystemClock.elapsedRealtime() - t0) / 1000).toInt()
         var broke: String? = null
         var bad: String? = null
         val c = LocalProbe.through().newBuilder()
@@ -59,13 +59,13 @@ object AiProbe {
     // Пачки с паузами вразнобой — как человек листает сайты.
     private fun bursty(durSec: Int, stop: () -> Boolean): Run {
         val per = LongArray(durSec)
-        val t0 = System.currentTimeMillis()
+        val t0 = android.os.SystemClock.elapsedRealtime()
         var broke: String? = null
         var bad: String? = null
         val c = LocalProbe.through()
         val rnd = java.util.Random()
         while (!stop()) {
-            val s0 = ((System.currentTimeMillis() - t0) / 1000).toInt(); if (s0 >= durSec) break
+            val s0 = ((android.os.SystemClock.elapsedRealtime() - t0) / 1000).toInt(); if (s0 >= durSec) break
             try {
                 val size = 65_536L + rnd.nextInt(448 * 1024)
                 c.newCall(okhttp3.Request.Builder().url(URL + size).build()).execute().use { r ->
@@ -74,12 +74,12 @@ object AiProbe {
                     val buf = ByteArray(32 * 1024)
                     while (true) {
                         val n = ins.read(buf); if (n < 0) break
-                        val s = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                        val s = ((android.os.SystemClock.elapsedRealtime() - t0) / 1000).toInt()
                         if (s < durSec) per[s] += n.toLong()
                     }
                 }
             } catch (t: Throwable) {
-                broke = "обрыв на ${(System.currentTimeMillis() - t0) / 1000} с: ${t.javaClass.simpleName}"; break
+                broke = "обрыв на ${(android.os.SystemClock.elapsedRealtime() - t0) / 1000} с: ${t.javaClass.simpleName}"; break
             }
             if (bad != null) break
             Thread.sleep(500L + rnd.nextInt(3500))
@@ -98,7 +98,10 @@ object AiProbe {
 
     // Средняя скорость, КБ/с, на отрезке [a, b) секунд.
     private fun avg(per: List<Long>, a: Int, b: Int): Long {
-        val s = per.subList(a.coerceAtMost(per.size), b.coerceAtMost(per.size))
+        if (per.isEmpty()) return 0
+        val lo = a.coerceIn(0, per.size)
+        val hi = b.coerceIn(lo, per.size)
+        val s = per.subList(lo, hi)
         return if (s.isEmpty()) 0 else s.sum() / s.size / 1024
     }
 

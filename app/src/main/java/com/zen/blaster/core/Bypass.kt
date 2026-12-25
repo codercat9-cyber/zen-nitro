@@ -44,6 +44,16 @@ object Bypass {
         Blackbox.note("🧭 выход мимо туннеля: protect() молчал, а $iface возит — 3 мин иду привязкой к $iface")
     }
 
+    @Volatile private var lastWarnAt = 0L
+
+    private fun warnUnprotected(kind: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastWarnAt > 15_000L) {
+            lastWarnAt = now
+            android.util.Log.w("ZenBypass", "$kind-сокет не удалось вывести из туннеля (protect/bindSocket отказали)")
+        }
+    }
+
     // Вывести TCP-сокет из туннеля. Сокет ещё не соединён.
     fun arm(s: Socket): Socket {
         // Дескриптора у нового Socket() ещё нет — любой запрос свойства его
@@ -52,8 +62,10 @@ object Bypass {
         val pn = prefer
         if (pn != null && System.currentTimeMillis() < preferUntil &&
             (try { pn.bindSocket(s); true } catch (_: Throwable) { false })) return s
-        protector?.let { p -> if (try { p(s) } catch (_: Throwable) { false }) return s }
-        Resolver.physical()?.let { n -> try { n.bindSocket(s) } catch (_: Throwable) {} }
+        val prot = protector
+        if (prot != null && (try { prot(s) } catch (_: Throwable) { false })) return s
+        val bound = Resolver.physical()?.let { n -> try { n.bindSocket(s); true } catch (_: Throwable) { false } } ?: false
+        if (prot != null && !bound) warnUnprotected("TCP")
         return s
     }
 
@@ -61,22 +73,38 @@ object Bypass {
 
     fun datagram(): DatagramSocket {
         val d = DatagramSocket()
-        protectorUdp?.let { p -> if (try { p(d) } catch (_: Throwable) { false }) return d }
-        Resolver.physical()?.let { n -> try { n.bindSocket(d) } catch (_: Throwable) {} }
+        val pn = prefer
+        if (pn != null && System.currentTimeMillis() < preferUntil &&
+            (try { pn.bindSocket(d); true } catch (_: Throwable) { false })) return d
+        val prot = protectorUdp
+        if (prot != null && (try { prot(d) } catch (_: Throwable) { false })) return d
+        val bound = Resolver.physical()?.let { n -> try { n.bindSocket(d); true } catch (_: Throwable) { false } } ?: false
+        if (prot != null && !bound) warnUnprotected("UDP")
         return d
+    }
+
+    private inline fun openConnected(block: Socket.() -> Unit): Socket {
+        val s = socket()
+        return try {
+            s.block()
+            s
+        } catch (t: Throwable) {
+            try { s.close() } catch (_: Throwable) {}
+            throw t
+        }
     }
 
     // Для OkHttp: он берёт несоединённый сокет и соединяет сам.
     val factory: SocketFactory = object : SocketFactory() {
         override fun createSocket(): Socket = socket()
         override fun createSocket(host: String, port: Int): Socket =
-            socket().apply { connect(InetSocketAddress(host, port)) }
+            openConnected { connect(InetSocketAddress(host, port)) }
         override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int): Socket =
-            socket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+            openConnected { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
         override fun createSocket(host: InetAddress, port: Int): Socket =
-            socket().apply { connect(InetSocketAddress(host, port)) }
+            openConnected { connect(InetSocketAddress(host, port)) }
         override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int): Socket =
-            socket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+            openConnected { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
     }
 
     // Готовый клиент мимо туннеля (на базе своего, если он есть).

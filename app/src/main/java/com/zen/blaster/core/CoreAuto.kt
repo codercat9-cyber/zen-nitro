@@ -26,9 +26,15 @@ object CoreAuto {
 
     fun builtinXray(ctx: Context): String = try {
         val bin = java.io.File(ctx.applicationInfo.nativeLibraryDir, "libxrayexec.so")
-        val out = ProcessBuilder(bin.absolutePath, "version").redirectErrorStream(true)
-            .start().inputStream.bufferedReader().readText()
-        Regex("Xray ([0-9.]+)").find(out)?.groupValues?.get(1) ?: "?"
+        val p = ProcessBuilder(bin.absolutePath, "version").redirectErrorStream(true).start()
+        val out = StringBuilder()
+        val reader = kotlin.concurrent.thread(isDaemon = true) {
+            try { p.inputStream.bufferedReader().use { out.append(it.readText().take(4096)) } } catch (_: Throwable) {}
+        }
+        val finished = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) { p.destroyForcibly(); p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) }
+        reader.join(500)
+        Regex("Xray ([0-9.]+)").find(out.toString())?.groupValues?.get(1) ?: "?"
     } catch (_: Throwable) { "?" }
 
     // Что из каталога новее стоящего сейчас (модуля или встроенного) — по

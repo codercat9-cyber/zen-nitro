@@ -128,7 +128,16 @@ object Blackbox {
         val f = file ?: return
         try {
             synchronized(lock) {
-                f.appendBytes(text.toByteArray())
+                java.io.RandomAccessFile(f, "rw").use { raf ->
+                    val ch = raf.channel
+                    val fl = try { ch.lock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
+                    try {
+                        raf.seek(raf.length())
+                        raf.write(text.toByteArray())
+                    } finally {
+                        try { fl?.release() } catch (_: Throwable) {}
+                    }
+                }
                 if (f.length() > MAX_BYTES) trim(f)
             }
         } catch (_: Throwable) {
@@ -237,7 +246,7 @@ object Blackbox {
         // сломалось. Длинную строку держим целиком, а очень длинную — с
         // головой и хвостом, вырезая середину (там обычно повторы URL).
         val p = plain(msg)
-        val line = if (p.length <= 900) p else p.take(300) + " … " + p.takeLast(560)
+        val line = redact(if (p.length <= 900) p else p.take(300) + " … " + p.takeLast(560))
         write("│ +${dt} ⟨ядро⟩ $line\n" +
             if (coreLines == CORE_LIMIT) "│ … дальше ядро ругается тем же — не пишу\n" else "")
     }
@@ -250,6 +259,11 @@ object Blackbox {
     // Прежнее правило вырезало ЛЮБУЮ скобку с буквой и портило сам текст:
     // «inbound/tun[tun-in]» превращалось в «inbound/tunun-in]». Цифры и «m»
     // обязательны — в именах ядра такого сочетания не бывает.
+    private val SECRET_UUID = Regex("\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b")
+    private val SECRET_KV = Regex("(?i)(password|passwd|token|auth|secret|pbk|sid|publicKey|privateKey|presharedKey)([=:\"']+)([^\\s&,\"';}]+)")
+    private fun redact(s: String): String =
+        SECRET_KV.replace(SECRET_UUID.replace(s, "<uuid>")) { m -> "${m.groupValues[1]}${m.groupValues[2]}<redacted>" }
+
     private val ANSI = Regex("\\u001B\\[[0-9;]*[A-Za-z]|\\[[0-9;]+m")
     private fun plain(s: String) = ANSI.replace(s, "")
 

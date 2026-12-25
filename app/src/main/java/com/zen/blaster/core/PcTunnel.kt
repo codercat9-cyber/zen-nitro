@@ -28,27 +28,32 @@ object PcTunnel {
     }
 
     fun config(phoneIp: String, port: Int, user: String, pass: String): String {
+        val ip = phoneIp.trim()
+        require(ip.isNotEmpty() && Resolver.isIpLiteral(ip)) { "Некорректный адрес телефона для прокси ПК" }
         val socks = JSONObject().put("type", "socks").put("tag", "zen")
-            .put("server", phoneIp).put("server_port", port).put("version", "5")
+            .put("server", ip).put("server_port", port).put("version", "5")
         if (pass.isNotEmpty()) socks.put("username", user).put("password", pass)
         return JSONObject()
             .put("log", JSONObject().put("level", "warn"))
-            // Имена — тоже через телефон (DNS по TCP через прокси): провайдер ПК
-            // не видит, что спрашивают.
+            // Имена — шифрованным DoH через телефон: провайдер ПК не видит запросы.
             .put("dns", JSONObject()
-                .put("servers", JSONArray().put(JSONObject().put("tag", "remote").put("type", "tcp")
-                    .put("server", "1.1.1.1").put("detour", "zen")))
+                .put("servers", JSONArray().put(JSONObject().put("tag", "remote").put("type", "https")
+                    .put("server", "1.1.1.1").put("server_port", 443).put("path", "/dns-query")
+                    .put("detour", "zen")))
                 .put("final", "remote").put("strategy", "ipv4_only"))
             .put("inbounds", JSONArray().put(JSONObject().put("type", "tun").put("tag", "tun-in")
-                .put("address", JSONArray().put("172.31.66.1/30"))
+                .put("address", JSONArray().put("172.31.66.1/30").put("fdfe:dcba:9876::1/126"))
                 .put("auto_route", true).put("strict_route", true).put("stack", "mixed")))
             .put("outbounds", JSONArray().put(socks).put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", JSONObject()
                 .put("rules", JSONArray()
                     .put(JSONObject().put("action", "sniff"))
                     .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+                    // Закрываем утечку IPv6 на ПК.
+                    .put(JSONObject().put("ip_version", 6).put("action", "reject"))
                     // Сам телефон — напрямую, иначе петля: прокси через прокси.
-                    .put(JSONObject().put("ip_cidr", JSONArray().put("$phoneIp/32")).put("outbound", "direct"))
+                    .put(JSONObject().put("ip_cidr", JSONArray().put(if (ip.contains(':')) "$ip/128" else "$ip/32"))
+                        .put("outbound", "direct"))
                     .put(JSONObject().put("ip_is_private", true).put("outbound", "direct")))
                 .put("final", "zen")
                 .put("auto_detect_interface", true)

@@ -2,13 +2,16 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.zen.blaster"
-    compileSdk = 34
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         // Видимая система имени. Пакет Kotlin (namespace) НЕ трогаем:
@@ -23,7 +26,7 @@ android {
         applicationId = if (stealth) "com.lumen.pad" else "com.zen.nitro"
         buildConfigField("boolean", "STEALTH", stealth.toString())
         minSdk = 24                 // Android 7.0 (VpnService + современные протоколы)
-        targetSdk = 34
+        targetSdk = 36              // Android 16 (полный edge-to-edge)
         versionCode = 58
         versionName = "4.0.6"
         // Ядро sing-box (libbox.aar) — нативные .so под эти ABI.
@@ -98,7 +101,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
     // buildConfig нужен, чтобы код знал СВОЁ имя пакета: оно участвует
     // в исключении приложения из туннеля и не должно быть строкой.
     buildFeatures { compose = true; buildConfig = true }
@@ -115,14 +122,16 @@ dependencies {
     // Ядро sing-box (gomobile bind). Положи libbox.aar в app/libs/ — см. README.
     implementation(fileTree("libs") { include("*.aar") })
 
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
-    implementation("androidx.activity:activity-compose:1.9.1")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.activity:activity-compose:1.13.1")
 
-    val composeBom = platform("androidx.compose:compose-bom:2024.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material3:material3-window-size-class")
+    implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui-tooling-preview")
 

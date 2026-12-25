@@ -98,7 +98,7 @@ object NodeConfig {
         val race = raceable(ctx, prefs, n)
         val viaXray = when (pinned) {
             1 -> XrayEngine.handles(n) && XrayEngine.available(ctx)
-            2 -> XrayEngine.available(ctx)
+            2 -> (XrayEngine.handles(n) || XrayEngine.bothPossible(n)) && XrayEngine.available(ctx)
             else -> race || prefersXray(ctx, prefs, n)
         }
         val fp = if (prefs.armor) ConfigBuilder.pickFingerprint() else ""

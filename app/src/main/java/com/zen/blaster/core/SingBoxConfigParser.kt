@@ -92,9 +92,7 @@ object SingBoxConfigParser {
 
         // ---- транспорт ----
         val tr = o.optJSONObject("transport")
-        var transport = tr?.optString("type").orEmpty().ifEmpty { "tcp" }
-        // Имена транспортов у sing-box и в ссылках расходятся: http против h2.
-        if (transport == "http") transport = "http"
+        val transport = tr?.optString("type").orEmpty().ifEmpty { "tcp" }
         val path = tr?.optString("path").orEmpty()
         val host = tr?.optJSONObject("headers")?.optString("Host").orEmpty()
             .ifEmpty {

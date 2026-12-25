@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.ZenTrap" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F6FAF8</item>
+    </style>
+</resources>
