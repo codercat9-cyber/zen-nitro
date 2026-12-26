@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontWeight
@@ -81,8 +80,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.zen.blaster.core.Quotas
 import com.zen.blaster.core.Resolver
@@ -93,6 +94,9 @@ import com.zen.blaster.ui.state.ZenUiBridge
 import com.zen.blaster.ui.theme.LocalZenSemanticColors
 import com.zen.blaster.ui.theme.ZenSheetShape
 import com.zen.blaster.ui.theme.tabular
+
+private val RingDiameter = 250.dp
+private val RingPadding = 12.dp
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -124,13 +128,16 @@ fun HomeTab(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Anchor the ring to the viewport. A second line of connection details
+        // or a new server name must only move the content below it.
+        val ringTop = (maxHeight * 0.30f - RingDiameter / 2 - RingPadding).coerceAtLeast(0.dp)
         // Insets, long names and large type must not squeeze the ring or hide the server.
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
         ) {
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(ringTop))
             Box(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = RingPadding),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -380,7 +387,7 @@ private fun ConnectRing(
     val pressed by interactionSource.collectIsPressedAsState()
 
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
+        targetValue = if (pressed && animatorsEnabled) 0.96f else 1f,
         animationSpec = motion.fastSpatialSpec(),
         label = "ringScale",
     )
@@ -424,16 +431,16 @@ private fun ConnectRing(
             noNet ||
             silent
         )
-    val label = when {
-        dead -> "Нет связи"
-        noNet -> "Нет сети"
-        silent -> "Связь пропала…"
-        udpCut -> "UDP режут"
-        ipCut -> "Адрес режут"
-        shaky -> "Переподключаюсь…"
-        state == 2 -> "Подключено"
-        state == 1 -> "Подключение…"
-        else -> "Подключиться"
+    val status = when {
+        dead -> RingStatus.Unreachable
+        noNet -> RingStatus.Offline
+        silent -> RingStatus.Silent
+        udpCut -> RingStatus.UdpBlocked
+        ipCut -> RingStatus.IpBlocked
+        shaky -> RingStatus.Reconnecting
+        state == 2 -> RingStatus.Connected
+        state == 1 -> RingStatus.Connecting
+        else -> RingStatus.Idle
     }
 
     val textColor = when {
@@ -445,11 +452,7 @@ private fun ConnectRing(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(250.dp)
-            .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
-            }
+            .size(RingDiameter)
             .clip(CircleShape)
             .clickable(
                 interactionSource = interactionSource,
@@ -461,10 +464,14 @@ private fun ConnectRing(
                 bridge.toggle()
             }
             .semantics {
-                stateDescription = label
+                stateDescription = status.title
             },
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        // Animate the stroke only. Keep the label and touch target stationary.
+        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        }) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val w = 3.dp.toPx()
             val r = size.minDimension / 2f - 12.dp.toPx()
@@ -514,15 +521,49 @@ private fun ConnectRing(
             }
         }
 
-        var fit by remember(label) { mutableIntStateOf(if (shaky) 22 else 26) }
+        RingCaption(status, textColor)
+    }
+}
+
+private enum class RingStatus(val title: String) {
+    Idle("Подключиться"), Connecting("Подключаюсь…"), Connected("Подключено"),
+    Reconnecting("Переподключаюсь…"), Unreachable("Нет связи"), Offline("Нет сети"),
+    Silent("Связь пропала…"), UdpBlocked("UDP режут"), IpBlocked("Адрес режут"),
+}
+
+@Composable
+private fun RingCaption(status: RingStatus, color: Color) {
+    val measurer = rememberTextMeasurer()
+    val base = MaterialTheme.typography.headlineSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.25).sp,
+        lineHeight = 1.25.em,
+        textAlign = TextAlign.Center,
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth(0.80f), contentAlignment = Alignment.Center) {
+        val widthPx = constraints.maxWidth
+        // Measure once before drawing. The current state is intentionally not a key.
+        val style = remember(measurer, base, widthPx) {
+            var low = 1
+            var high = 24
+            while (low < high) {
+                val mid = (low + high + 1) / 2
+                val candidate = base.copy(fontSize = mid.sp)
+                val fits = RingStatus.entries.all {
+                    measurer.measure(it.title, style = candidate, softWrap = false, maxLines = 1)
+                        .size.width <= widthPx
+                }
+                if (fits) low = mid else high = mid - 1
+            }
+            base.copy(fontSize = low.sp)
+        }
         Text(
-            text = label,
-            color = textColor,
-            fontSize = fit.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            onTextLayout = { if (it.lineCount > 1 && fit > 12) fit -= 1 },
-            modifier = Modifier.widthIn(max = 180.dp),
+            text = status.title,
+            color = color,
+            modifier = Modifier.fillMaxWidth(),
+            style = style,
+            softWrap = false,
+            maxLines = 1,
         )
     }
 }
