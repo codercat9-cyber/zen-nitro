@@ -151,7 +151,8 @@ object XrayEngine {
     private val BOTH = setOf("tcp", "ws", "grpc", "http", "h2", "httpupgrade")
 
     fun bothPossible(n: Node): Boolean =
-        (n.type == "VLESS" && n.transport.lowercase().ifEmpty { "tcp" } in BOTH) || hy2ViaXray(n)
+        (n.echConfig.isEmpty() && n.echQueryServer.isEmpty()) &&
+            ((n.type == "VLESS" && n.transport.lowercase().ifEmpty { "tcp" } in BOTH) || hy2ViaXray(n))
 
     // HYSTERIA2 — ТОЖЕ ОБОИМИ ЯДРАМИ. Было «второго ядра для этой ноды нет»
     // (журналы Bypass-hy2-AT/LV, FastLane), а Xray 26 умеет Hysteria2 и
@@ -162,6 +163,7 @@ object XrayEngine {
         n.type == "Hysteria2" && !n.insecure && n.obfs.lowercase() in setOf("", "salamander")
 
     @Volatile private var proc: Process? = null
+    @Volatile private var lastConfigFile: File? = null
     @Volatile var lastError: String = ""; private set
     val running: Boolean get() = proc?.isAlive == true
 
@@ -192,9 +194,14 @@ object XrayEngine {
     fun version(ctx: Context, builtin: Boolean = false): String = try {
         val cmd = if (builtin) listOf(binary(ctx).absolutePath) else command(ctx).first
         val p = ProcessBuilder(cmd + "version").redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
-        Regex("Xray ([0-9.]+)").find(out)?.groupValues?.get(1) ?: "?"
+        val out = StringBuilder()
+        val reader = kotlin.concurrent.thread(isDaemon = true) {
+            try { p.inputStream.bufferedReader().use { out.append(it.readText().take(4096)) } } catch (_: Throwable) {}
+        }
+        val finished = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) { p.destroyForcibly(); p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) }
+        reader.join(500)
+        Regex("Xray ([0-9.]+)").find(out.toString())?.groupValues?.get(1) ?: "?"
     } catch (_: Throwable) { "?" }
 
     // Поднимает Xray с готовым конфигом (JSON-строка). Возвращает true, если
@@ -219,6 +226,7 @@ object XrayEngine {
     // модуле (каскад в MainActivity). Срабатывает один раз.
     @Volatile var builtinNext = false
 
+    @Synchronized
     fun start(ctx: Context, configJson: String, claimed: Boolean = false, onLog: (String) -> Unit): Boolean {
         if (builtinNext && CoreModules.active(ctx, CoreModules.XRAY) != null) {
             builtinNext = false
@@ -286,6 +294,7 @@ object XrayEngine {
         else if (!claimed) claim()
         return try {
             val cfg = File(ctx.filesDir, "xray_config.json")
+            lastConfigFile = cfg
             val ready = withSocks(retargetDpi(cloudflareSafe(resolveServer(hopFloor(configJson), onLog), onLog)))
             cfg.writeText(if (fromModule) toFinalmask(ready) else ready)
 
@@ -339,9 +348,11 @@ object XrayEngine {
                 Thread.sleep(200)
             }
             lastError = "Xray запущен, но SOCKS $port не отвечает"
+            stop()
             false
         } catch (t: Throwable) {
             lastError = t.message ?: "исключение при запуске Xray"
+            stop()
             false
         }
     }
@@ -473,26 +484,31 @@ object XrayEngine {
     // передать. Возвращает сокет, уже соединённый с host:port через Xray.
     private fun socks5(host: String, dstPort: Int, timeoutMs: Int): java.net.Socket {
         val s = java.net.Socket()
-        s.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs)
-        s.soTimeout = timeoutMs
-        val o = s.getOutputStream(); val i = java.io.DataInputStream(s.getInputStream())
-        o.write(byteArrayOf(5, 1, 2)); o.flush()                 // метод: логин/пароль
-        val m = ByteArray(2); i.readFully(m)
-        if (m[1].toInt() != 2) { s.close(); throw java.io.IOException("SOCKS: нет метода с паролем") }
-        val u = user.toByteArray(); val pw = pass.toByteArray()
-        o.write(byteArrayOf(1, u.size.toByte()) + u + byteArrayOf(pw.size.toByte()) + pw); o.flush()
-        val a = ByteArray(2); i.readFully(a)
-        if (a[1].toInt() != 0) { s.close(); throw java.io.IOException("SOCKS: пароль не принят") }
-        val h = host.toByteArray()
-        o.write(byteArrayOf(5, 1, 0, 3, h.size.toByte()) + h +
-            byteArrayOf((dstPort shr 8).toByte(), dstPort.toByte())); o.flush()
-        val r = ByteArray(4); i.readFully(r)
-        if (r[1].toInt() != 0) { s.close(); throw java.io.IOException("SOCKS: отказ ${r[1]}") }
-        when (r[3].toInt()) {                                     // хвост ответа
-            1 -> i.readFully(ByteArray(6)); 4 -> i.readFully(ByteArray(18))
-            3 -> i.readFully(ByteArray(i.readUnsignedByte() + 2))
+        try {
+            s.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs)
+            s.soTimeout = timeoutMs
+            val o = s.getOutputStream(); val i = java.io.DataInputStream(s.getInputStream())
+            o.write(byteArrayOf(5, 1, 2)); o.flush()                 // метод: логин/пароль
+            val m = ByteArray(2); i.readFully(m)
+            if (m[1].toInt() != 2) throw java.io.IOException("SOCKS: нет метода с паролем")
+            val u = user.toByteArray(); val pw = pass.toByteArray()
+            o.write(byteArrayOf(1, u.size.toByte()) + u + byteArrayOf(pw.size.toByte()) + pw); o.flush()
+            val a = ByteArray(2); i.readFully(a)
+            if (a[1].toInt() != 0) throw java.io.IOException("SOCKS: пароль не принят")
+            val h = host.toByteArray()
+            o.write(byteArrayOf(5, 1, 0, 3, h.size.toByte()) + h +
+                byteArrayOf((dstPort shr 8).toByte(), dstPort.toByte())); o.flush()
+            val r = ByteArray(4); i.readFully(r)
+            if (r[1].toInt() != 0) throw java.io.IOException("SOCKS: отказ ${r[1]}")
+            when (r[3].toInt()) {                                     // хвост ответа
+                1 -> i.readFully(ByteArray(6)); 4 -> i.readFully(ByteArray(18))
+                3 -> i.readFully(ByteArray(i.readUnsignedByte() + 2))
+            }
+            return s
+        } catch (t: Throwable) {
+            try { s.close() } catch (_: Throwable) {}
+            throw t
         }
-        return s
     }
 
     // Первый запрос через XHTTP дорогой: поднимается xmux-сессия, бывает и 5 с.
@@ -525,11 +541,19 @@ object XrayEngine {
     // Текущий процесс — сверить, тот ли это ещё Xray, что мы поднимали.
     fun current(): Process? = proc
 
+    fun stopIf(expected: Process?) {
+        val victim = synchronized(this) {
+            if (expected != null && proc === expected) detach() else null
+        }
+        kill(victim)
+    }
+
     fun stop() = kill(detach())
 
     // Забрать текущий процесс, ничего с ним не делая. Нужно, чтобы гасить его
     // в фоне: если бы фоновый поток читал proc сам, он мог бы прибить уже
     // НОВЫЙ Xray, запущенный человеком через секунду после «отключить».
+    @Synchronized
     fun detach(): Process? { val p = proc; proc = null; return p }
 
     // Погасить процесс. Ждёт до двух секунд — поэтому с главного потока
@@ -538,6 +562,7 @@ object XrayEngine {
         p ?: return
         try { p.destroy(); if (!p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly() }
         catch (_: Throwable) { try { p.destroyForcibly() } catch (_: Throwable) {} }
+        if (proc == null) try { lastConfigFile?.delete() } catch (_: Throwable) {}
     }
 
     // ------------------------------------------------------------ конфиг Xray
@@ -648,11 +673,18 @@ object XrayEngine {
                     if (mapped.isEmpty() || mapped.all { it == "api" }) continue@rules
                     rule.put("inboundTag", JSONArray(mapped))
                 }
+                val outTag = rule.optString("outboundTag")
+                if (outTag.equals("direct", true) || outTag.equals("freedom", true)) continue@rules
                 for (key in listOf("domain", "ip", "source")) {
                     val a = rule.optJSONArray(key) ?: continue
-                    val left = (0 until a.length()).map { a.optString(it) }.filterNot { GEO_ITEM.containsMatchIn(it) }
-                    if (left.isEmpty()) continue@rules
-                    if (left.size < a.length()) rule.put(key, JSONArray(left))
+                    val items = (0 until a.length()).map { a.optString(it) }
+                    if (outTag.equals("block", true)) {
+                        val left = items.filterNot { GEO_ITEM.containsMatchIn(it) }
+                        if (left.isEmpty()) continue@rules
+                        if (left.size < a.length()) rule.put(key, JSONArray(left))
+                    } else if (items.any { GEO_ITEM.containsMatchIn(it) }) {
+                        continue@rules
+                    }
                 }
                 kept.put(rule)
             }
@@ -679,6 +711,19 @@ object XrayEngine {
         }
         // DNS провайдера с гео-ссылками Xray тоже не загрузит — без него.
         root.optJSONObject("dns")?.let { if (GEO_ANY.containsMatchIn(it.toString())) root.remove("dns") }
+        val hasBalancers = (root.optJSONObject("routing")?.optJSONArray("balancers")?.length() ?: 0) > 0
+        if (!hasBalancers) {
+            root.remove("observatory")
+            root.remove("burstObservatory")
+        } else {
+            // Для балансировщиков (leastPing) observatory нужен, но probeUrl фиксируем.
+            listOf("observatory", "burstObservatory").forEach { key ->
+                root.optJSONObject(key)?.let { obs ->
+                    obs.remove("probeURL")
+                    obs.put("probeUrl", "https://www.google.com/generate_204")
+                }
+            }
+        }
         return root
     }
 
@@ -820,9 +865,10 @@ object XrayEngine {
                     frontDomain: String = "", bait: List<String> = emptyList()): JSONObject {
         if (n.raw.isNotEmpty()) return buildRaw(n, armor && !n.wlLike(), fp)
         if (n.type == "Hysteria2") return buildHysteria2(n, armor, bait)
+        require(n.type == "VLESS") { "Xray-сборка не поддерживает протокол ${n.type}" }
         // Режим белых списков: прикрываемся разрешённым доменом. Reality не
         // трогаем — там SNI связан с настройкой сервера, подмена ломает связь.
-        val front = frontDomain.isNotEmpty() && n.pbk.isEmpty()
+        val front = frontDomain.isNotEmpty() && n.frontable()
         val tr = n.transport.lowercase()
         val stream = JSONObject().put("network", if (tr == "splithttp") "xhttp" else tr)
 
@@ -913,7 +959,7 @@ object XrayEngine {
                 // Замена лучше оригинала: имя, которое видит DPI, и имя, по
                 // которому проверяется сертификат, теперь РАЗНЫЕ. Шифрование и
                 // проверка подлинности остаются в силе — мы ничего не отключаем.
-                if (front || n.insecure) {
+                if (front) {
                     val real = n.sni.ifEmpty { if (n.host.isNotEmpty()) n.host else n.addr }
                     t.put("verifyPeerCertByName", real)
                 }

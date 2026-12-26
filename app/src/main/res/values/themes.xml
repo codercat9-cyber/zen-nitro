@@ -1,8 +1,6 @@
-<resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Базовая тема. UI рисуется в Compose (ZenTheme), эта нужна для splash/окна. -->
-    <style name="Theme.ZenBlaster" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#050508</item>
-        <item name="android:navigationBarColor">#050508</item>
-        <item name="android:windowBackground">#050508</item>
+<resources>
+    <!-- Базовая тема для splash/окна. Системные бары управляются через enableEdgeToEdge(). -->
+    <style name="Theme.ZenBlaster" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F8FAF9</item>
     </style>
 </resources>

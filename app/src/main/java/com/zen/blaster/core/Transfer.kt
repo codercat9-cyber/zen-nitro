@@ -23,6 +23,7 @@ object Transfer {
 
     fun export(p: Prefs): String = JSONObject()
         .put("v", 2)
+        .put("engine", p.engine).put("selectedAwg", p.selectedAwg)
         .put("subs", JSONArray().apply { p.subscriptions().forEach { put(JSONObject().put("name", it.name).put("url", it.url)) } })
         .put("wlLinks", JSONArray(p.wlLinks()))
         .put("manualLinks", JSONArray(p.manualLinks()))
@@ -32,21 +33,28 @@ object Transfer {
         .put("routeBlock", p.routeBlock).put("routeProxy", p.routeProxy).put("routeDirect", p.routeDirect)
         .put("geoRouting", p.geoRouting).put("killSwitch", p.killSwitch)
         .put("antiMl", p.antiMl).put("adBlock", p.adBlock).put("themeId", p.themeId)
+        .put("chains", p.chainsJson).put("autoSelectors", p.autoSelectorsJson)
+        .put("routeRules", p.routeRulesJson).put("manualNodes", p.manualNodesJson)
+        .put("splitMode", p.splitMode).put("startOnBoot", p.startOnBoot)
         .toString()
 
-    // Автоматическое зеркало подписок и профилей во внешнюю папку приложения:
-    // пустым набором никогда не затираем.
+    // Автоматическое зеркало подписок и профилей во внутренней закрытой папке
+    // приложения (filesDir, не доступно по USB/MTP): пустым набором не затираем.
     fun autoBackup(ctx: Context, p: Prefs = Prefs(ctx)) {
         try {
             if (p.subscriptions().isEmpty() && p.wlLinks().isEmpty() &&
                 p.manualLinks().isEmpty() && p.awgProfiles().isEmpty()) return
-            val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
+            val dir = ctx.filesDir
             val out = java.io.File(dir, "zen-auto-backup.json")
             val tmp = java.io.File(dir, "zen-auto-backup.json.tmp")
             tmp.writeText(export(p), Charsets.UTF_8)
             if (!tmp.renameTo(out)) {
                 out.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
                 tmp.delete()
+            }
+            // Подчищаем старый открытый файл из external storage после переноса.
+            ctx.getExternalFilesDir(null)?.let { ext ->
+                runCatching { java.io.File(ext, "zen-auto-backup.json").delete() }
             }
         } catch (_: Throwable) {}
     }
@@ -55,10 +63,16 @@ object Transfer {
         if (p.subscriptions().isNotEmpty() || p.wlLinks().isNotEmpty() ||
             p.manualLinks().isNotEmpty() || p.awgProfiles().isNotEmpty()) false
         else {
-            val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
-            val f = java.io.File(dir, "zen-auto-backup.json")
-            if (f.isFile && f.length() > 10) {
-                val (s, a) = import(ctx, f.readText(Charsets.UTF_8))
+            val internal = java.io.File(ctx.filesDir, "zen-auto-backup.json")
+            val legacy = ctx.getExternalFilesDir(null)?.let { java.io.File(it, "zen-auto-backup.json") }
+            val f = when {
+                internal.isFile && internal.length() > 10 -> internal
+                legacy != null && legacy.isFile && legacy.length() > 10 -> legacy
+                else -> null
+            }
+            if (f != null) {
+                val (s, a) = import(ctx, f.readText(Charsets.UTF_8), restoreSelection = true)
+                if (f === legacy) runCatching { legacy.delete() }
                 s > 0 || a > 0 || p.wlLinks().isNotEmpty() || p.manualLinks().isNotEmpty()
             } else false
         }
@@ -66,7 +80,7 @@ object Transfer {
 
     // Сливаем, а не затираем: то, что уже есть во второй версии, остаётся.
     // Возвращает, сколько подписок и профилей добавилось.
-    fun import(ctx: Context, json: String): Pair<Int, Int> {
+    fun import(ctx: Context, json: String, restoreSelection: Boolean = false): Pair<Int, Int> {
         val p = Prefs(ctx)
         val o = JSONObject(json)
         var subs = 0; var awg = 0
@@ -86,7 +100,9 @@ object Transfer {
         }
         o.optJSONArray("splitApps")?.let { a ->
             val set = (0 until a.length()).map { a.getString(it) }.toSet()
-            if (set.isNotEmpty() && p.splitApps().isEmpty()) p.setSplitApps(set) }
+            if (set.isNotEmpty() && p.splitApps().isEmpty()) {
+                p.saveRouting(if (o.optString("splitMode") == "include") "include" else "exclude", set)
+            } }
         fun str(k: String, set: (String) -> Unit, cur: String) { val v = o.optString(k); if (v.isNotEmpty() && cur.isEmpty()) set(v) }
         str("routeBlock", { p.routeBlock = it }, p.routeBlock)
         str("routeProxy", { p.routeProxy = it }, p.routeProxy)
@@ -96,6 +112,18 @@ object Transfer {
         if (o.has("antiMl")) p.antiMl = o.optBoolean("antiMl")
         if (o.has("adBlock")) p.adBlock = o.optBoolean("adBlock")
         o.optString("themeId").takeIf { it.isNotEmpty() }?.let { p.themeId = it }
+        // Restore the selection only on first launch. Merging a second app's
+        // profiles must not switch an existing connection.
+        if (restoreSelection && awg > 0) {
+            val selected = o.optInt("selectedAwg", 0)
+            if (selected in p.awgProfiles().indices) p.selectedAwg = selected
+            if (o.optInt("engine", 0) == 1) p.engine = 1
+        }
+        str("chains", { p.chainsJson = it }, p.chainsJson.takeUnless { it == "[]" }.orEmpty())
+        str("autoSelectors", { p.autoSelectorsJson = it }, p.autoSelectorsJson.takeUnless { it == "[]" }.orEmpty())
+        str("routeRules", { p.routeRulesJson = it }, p.routeRulesJson)
+        str("manualNodes", { p.manualNodesJson = it }, p.manualNodesJson.takeUnless { it == "[]" }.orEmpty())
+        if (o.has("startOnBoot")) p.startOnBoot = o.optBoolean("startOnBoot")
         autoBackup(ctx, p)
         Blackbox.note("📦 перенос из второй версии Zen: подписок +$subs, профилей Amnezia +$awg")
         return subs to awg

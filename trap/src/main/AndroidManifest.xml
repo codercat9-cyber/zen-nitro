@@ -8,9 +8,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
+        android:allowBackup="false"
         android:label="Zen Охотник"
         android:icon="@drawable/ic_trap"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Theme.ZenTrap">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

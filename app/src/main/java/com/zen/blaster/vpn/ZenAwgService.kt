@@ -49,6 +49,9 @@ open class ZenAwgService : VpnService() {
         const val B_PING = "ping"
         const val B_EXIT_PLACE = "exitPlace"
         const val B_EXIT_IP = "exitIp"
+        const val B_ENDPOINT = "peerEndpoint"
+        const val B_SERVER_IP = "peerIp"
+        const val B_CORE = "awgCore"
         // Привязка из главного процесса: вывести его сокет мимо туннеля (см. protectBinder).
         const val ACTION_PROTECT = "com.zen.blaster.AWG_PROTECT"
         const val TX_PROTECT = 1
@@ -106,13 +109,32 @@ open class ZenAwgService : VpnService() {
     override fun onBind(intent: Intent?): android.os.IBinder? =
         if (intent?.action == ACTION_PROTECT) protectBinder else super.onBind(intent)
 
-    private var tunFd: ParcelFileDescriptor? = null
+    @Volatile private var tunFd: ParcelFileDescriptor? = null
+    private val tunLock = Any()
+    private val epoch = java.util.concurrent.atomic.AtomicInteger(0)
+    private val statsGen = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var statsRunning = false
     private var profile: AwgProfile? = null
     @Volatile private var opts = com.zen.blaster.core.AwgOpts()
     // Рукопожатия не было, но kill switch: туннель держим (трафик закрыт) и
     // ждём сервер — «Подключено» скажем по первому пришедшему байту.
     @Volatile private var held = false
+    private val ownProtectorTcp: (java.net.Socket) -> Boolean = { s -> protect(s) }
+    private val ownProtectorUdp: (java.net.DatagramSocket) -> Boolean = { s -> protect(s) }
+
+    private fun tryStartForeground(text: String): Boolean = try {
+        startForeground(NOTIF_ID, notif(text))
+        true
+    } catch (t: Throwable) {
+        android.util.Log.w("ZenAwg", "startForeground: ${t.javaClass.simpleName}: ${t.message}")
+        false
+    }
+
+    private fun stopEarly() {
+        tryStartForeground("Остановка…")
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        stopSelf()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         AmneziaCore.legacy = legacyCore
@@ -129,8 +151,8 @@ open class ZenAwgService : VpnService() {
         Resolver.attach(this)
         // Свои служебные сокеты этого процесса (встряска радио, разбор линии,
         // проверка сети) — мимо туннеля, как у службы sing-box.
-        com.zen.blaster.core.Bypass.protector = { s -> protect(s) }
-        com.zen.blaster.core.Bypass.protectorUdp = { s -> protect(s) }
+        com.zen.blaster.core.Bypass.protector = ownProtectorTcp
+        com.zen.blaster.core.Bypass.protectorUdp = ownProtectorUdp
         if (intent?.action == ACTION_STOP) { stop(); return START_NOT_STICKY }
         // Новый подъём отменяет отложенное «погасить процесс» от прошлого «стоп».
         main.removeCallbacks(suicide)
@@ -139,40 +161,49 @@ open class ZenAwgService : VpnService() {
         // с тех пор ушёл на sing-box — не перехватываем у него VPN. Иначе
         // туннель Amnezia поднимался поверх рабочего sing-box, и тот рвался.
         if (intent?.action != ACTION_START && prefs.engineAwgFile == false) {
-            stopSelf(); return START_NOT_STICKY
+            stopEarly(); return START_NOT_STICKY
         }
         opts = com.zen.blaster.core.AwgOpts.fromJson(intent?.getStringExtra(EXTRA_OPTS))
             ?: com.zen.blaster.core.AwgOpts.fromJson(prefs.awgOpts) ?: com.zen.blaster.core.AwgOpts.of(prefs)
         val json = intent?.getStringExtra(EXTRA_PROFILE) ?: prefs.lastAwg
         if (json.isBlank()) {
             say(log = "⚠️ Профиль Amnezia не задан — импортируйте конфиг.")
+            stopEarly(); return START_NOT_STICKY
+        }
+        if (!tryStartForeground("Подключение…")) {
             stopSelf(); return START_NOT_STICKY
         }
-        startForeground(NOTIF_ID, notif("Подключение…"))
+        val gen = epoch.incrementAndGet()
         startPending = true
         kotlin.concurrent.thread(name = "awg-start", isDaemon = true) {
-            try { startBlocking(json) } finally { startPending = false }
+            try { startBlocking(json, gen) } finally { if (epoch.get() == gen) startPending = false }
         }
         return START_STICKY
     }
 
-    private fun startBlocking(json: String) {
+    private fun startBlocking(json: String, gen: Int) {
         try {
+            if (epoch.get() != gen) return
             // Новый старт поверх работающего ядра (смена профиля, повторное
             // нажатие) — сперва гасим прежнее. Иначе в процессе оставались
             // два живых устройства AWG, и старое продолжало слать пакеты.
-            if (AmneziaCore.running || tunFd != null) {
-                statsRunning = false
-                held = false
-                unwatchNetwork()
-                com.zen.blaster.core.RadioKeeper.stop()
-                AmneziaCore.down()
-                try { tunFd?.close() } catch (_: Exception) {}
-                tunFd = null
-                com.zen.blaster.core.Blackbox.abandon("переключение профиля")
+            synchronized(tunLock) {
+                if (AmneziaCore.running || tunFd != null) {
+                    statsRunning = false
+                    statsGen.incrementAndGet()
+                    held = false
+                    unwatchNetwork()
+                    com.zen.blaster.core.RadioKeeper.stop()
+                    AmneziaCore.down()
+                    try { tunFd?.close() } catch (_: Exception) {}
+                    tunFd = null
+                    com.zen.blaster.core.Blackbox.abandon("переключение профиля")
+                }
             }
+            if (epoch.get() != gen) return
             val p = AwgProfile.fromJson(JSONObject(json))
             profile = p
+            serverIp = ""
             val coreName = if (legacyCore) "запасное ${AmneziaCore.label()} (AWG 1.x)"
                            else AmneziaCore.label()
             // Сеанс в журнале — как у sing-box и Xray. Раньше попытки Amnezia
@@ -211,21 +242,31 @@ open class ZenAwgService : VpnService() {
             // может не оказаться, а системный DNS оператор ещё и подменяет.
             say(stage = "Ищу сервер…")
             val ip = Resolver.resolve(p.host)
+            if (epoch.get() != gen) return
             if (ip == null) { fail("не удалось разрешить ${p.host}"); return }
             if (ip != p.host) say(log = "🔎 ${p.host} → $ip")
 
             val pfd = buildTun(p) ?: run { fail("нет разрешения VPN"); return }
-            tunFd = pfd
+            if (epoch.get() != gen) { try { pfd.close() } catch (_: Exception) {}; return }
+            synchronized(tunLock) {
+                try { tunFd?.close() } catch (_: Exception) {}
+                tunFd = pfd
+            }
 
             // Ядро забирает дескриптор себе — отдаём его detachFd(), иначе
             // ParcelFileDescriptor закроет его у нас под ногами.
-            val fd = pfd.detachFd()
+            val fd = synchronized(tunLock) {
+                val owned = tunFd ?: return
+                tunFd = null
+                owned.detachFd()
+            }
             val uapi = AmneziaCore.buildUapi(p, ip, legacyCore, antiMl = opts.antiMl)
             if (AmneziaCore.lastFix.isNotEmpty()) say(log = "🔧 Конфиг Amnezia: ${AmneziaCore.lastFix}")
             if (AmneziaCore.lastMask.isNotEmpty()) say(log = "🛡 Маскировка от ИИ (AWG 3, только наша сторона): ${AmneziaCore.lastMask}")
             serverIp = ip
             say(stage = "Устанавливаю соединение…")
             val h = AmneziaCore.up("zen0", fd, uapi)
+            if (epoch.get() != gen) { AmneziaCore.down(); return }
             if (h < 0) {
                 // Причину говорит само ядро: «invalid UAPI device key: …»,
                 // «S1 must be more then 12 to use headerProtection» и т.п.
@@ -238,9 +279,10 @@ open class ZenAwgService : VpnService() {
             }
 
             // Сокет наружу обязан идти мимо туннеля, иначе трафик зациклится.
-            for (s in AmneziaCore.sockets()) protect(s)
+            protectSockets()
 
-            if (!waitHandshake()) {
+            if (!waitHandshake(gen)) {
+                if (epoch.get() != gen) return
                 // Разбор линии — пока туннель ещё стоит и protect работает.
                 probeLine(p, ip, "рукопожатие не прошло")
                 if (!legacyCore && p.legacyCapable()) {
@@ -254,7 +296,8 @@ open class ZenAwgService : VpnService() {
                     com.zen.blaster.core.Blackbox.outcome(false, "рукопожатие не прошло — kill switch: туннель держу закрытым, жду сервер")
                     say(stage = "Сервер молчит — трафик закрыт, жду",
                         log = "🔒 Kill switch: сервер не ответил — трафик закрыт, туннель держу и пробую дальше (новый поток каждые 15 с)")
-                    holdAwake()
+                    if (epoch.get() != gen) return
+            holdAwake()
                     startStats()
                     updateNotif("Сервер молчит — трафик закрыт")
                     return
@@ -265,6 +308,7 @@ open class ZenAwgService : VpnService() {
                      else " — сервер выключен, ключи не те или UDP до него режут"))
                 return
             }
+            if (epoch.get() != gen) return
             holdAwake()
             com.zen.blaster.core.Blackbox.outcome(true, "рукопожатие прошло")
             if (AmneziaCore.loadedPath != null) com.zen.blaster.core.CoreModules.report(this, slot, true)
@@ -278,6 +322,14 @@ open class ZenAwgService : VpnService() {
         }
     }
 
+    private fun protectSockets() {
+        for (s in AmneziaCore.sockets()) {
+            if (!protect(s)) {
+                say(log = "⚠️ protect($s) вернул false — возможна петля сокета Amnezia")
+            }
+        }
+    }
+
     // TUN под профиль. Отдельно — его же строит и переподъём на лету (rebuild).
     private fun buildTun(p: AwgProfile): ParcelFileDescriptor? {
         val b = Builder()
@@ -285,27 +337,44 @@ open class ZenAwgService : VpnService() {
         b.setMtu(p.mtu)
         for (a in p.addresses) {
             val slash = a.indexOf('/')
-            val addr = if (slash < 0) a else a.substring(0, slash)
+            val addr = if (slash < 0) a.trim() else a.substring(0, slash).trim()
             val len = if (slash < 0) (if (addr.contains(':')) 128 else 32)
-                      else a.substring(slash + 1).toIntOrNull() ?: 32
+                      else a.substring(slash + 1).trim().toIntOrNull() ?: continue
             try { b.addAddress(addr, len) } catch (_: Exception) {}
         }
+        var hasV4Default = false
+        var hasV6Route = false
         for (r in p.allowedIps) {
             val slash = r.indexOf('/')
-            val addr = if (slash < 0) r else r.substring(0, slash)
+            val addr = if (slash < 0) r.trim() else r.substring(0, slash).trim()
             val len = if (slash < 0) (if (addr.contains(':')) 128 else 32)
-                      else r.substring(slash + 1).toIntOrNull() ?: 0
+                      else r.substring(slash + 1).trim().toIntOrNull() ?: continue
+            if (addr == "0.0.0.0" && len == 0) hasV4Default = true
+            if (addr.contains(':')) hasV6Route = true
             try { b.addRoute(addr, len) } catch (_: Exception) {}
         }
-        for (d in p.dns) try { b.addDnsServer(d) } catch (_: Exception) {}
-        // Раздельное туннелирование: своё у профиля, а если профиль его не
-        // задаёт — общий список Zen «приложения мимо туннеля» (как у sing-box).
-        for (pkg in p.includeApps) try { b.addAllowedApplication(pkg) } catch (_: Exception) {}
-        for (pkg in p.excludeApps) try { b.addDisallowedApplication(pkg) } catch (_: Exception) {}
-        if (p.includeApps.isEmpty()) {
-            for (pkg in opts.bypassApps - p.excludeApps.toSet())
-                try { b.addDisallowedApplication(pkg) } catch (_: Exception) {}
-            try { b.addDisallowedApplication(com.zen.blaster.core.ConfigBuilder.TRAP_PKG) } catch (_: Exception) {}
+        // Закрываем утечку IPv6, если профиль маршрутизирует весь IPv4 без IPv6.
+        if (hasV4Default && !hasV6Route) {
+            try { b.addRoute("::", 0) } catch (_: Exception) {}
+        }
+        if (p.dns.isNotEmpty()) {
+            for (d in p.dns) try { b.addDnsServer(d) } catch (_: Exception) {}
+        } else {
+            // Без DNS в профиле запросы уходили бы в физическую сеть оператора.
+            try { b.addDnsServer("1.1.1.1") } catch (_: Exception) {}
+        }
+        // Раздельное туннелирование: includeApps и excludeApps взаимоисключающие в Android VpnService.
+        if (opts.includeApps.isNotEmpty() || p.includeApps.isNotEmpty()) {
+            val allowed = if (opts.includeApps.isNotEmpty()) opts.includeApps else p.includeApps.toSet() - opts.bypassApps
+            var installed = false
+            for (pkg in allowed) try { b.addAllowedApplication(pkg); installed = true } catch (_: Exception) {}
+            check(installed) { "В списке VPN нет установленных приложений" }
+        } else {
+            val excluded = LinkedHashSet<String>()
+            excluded.addAll(p.excludeApps)
+            excluded.addAll(opts.bypassApps)
+            excluded.add(com.zen.blaster.core.ConfigBuilder.TRAP_PKG)
+            for (pkg in excluded) try { b.addDisallowedApplication(pkg) } catch (_: Exception) {}
         }
         // Не лимитный, если сеть под ним не лимитная — как у sing-box (иначе
         // под Amnezia Wi-Fi для системы «мобильный трафик»: обновления ждут,
@@ -318,19 +387,25 @@ open class ZenAwgService : VpnService() {
     // с завода). У sing-box это было с 3.6, а процесс Amnezia его не видел:
     // HyperOS усыпляла :awg в кармане, ядро переставало отвечать, и туннель
     // «рвался» — после разблокировки поднимался заново.
+    private val wakeLock = Any()
     private var wake: android.os.PowerManager.WakeLock? = null
     private fun holdAwake() {
-        if (!opts.holdAwake || wake?.isHeld == true) return
-        try {
-            wake = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
-                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ZenNitro:awg")
-                .apply { setReferenceCounted(false); acquire() }
-            say(log = "🔋 Держу телефон бодрствующим, пока работает Amnezia")
-        } catch (_: Throwable) {}
+        if (!opts.holdAwake) return
+        synchronized(wakeLock) {
+            if (wake?.isHeld == true) return
+            try {
+                wake = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ZenNitro:awg")
+                    .apply { setReferenceCounted(false); acquire(12 * 60 * 60_000L) }
+                say(log = "🔋 Держу телефон бодрствующим, пока работает Amnezia")
+            } catch (_: Throwable) {}
+        }
     }
     private fun releaseAwake() {
-        try { wake?.let { if (it.isHeld) it.release() } } catch (_: Throwable) {}
-        wake = null
+        synchronized(wakeLock) {
+            try { wake?.let { if (it.isHeld) it.release() } } catch (_: Throwable) {}
+            wake = null
+        }
     }
 
     // ПЕРЕПОДЪЁМ НА ЛЕТУ (авто-реконнект). Канал молчит минутами, новые порты
@@ -338,29 +413,42 @@ open class ZenAwgService : VpnService() {
     // так 10.11 умер 50.7.87.251 у Xray), строим новый TUN поверх старого (Android
     // меняет интерфейс без щели — трафик мимо не уходит) и заново поднимаем ядро.
     @Volatile private var rebuiltAt = 0L
-    @Synchronized private fun rebuild(why: String): Boolean {
+    private val rebuildBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun rebuild(why: String): Boolean {
         val p = profile ?: return false
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - rebuiltAt < 5 * 60_000L) return false
-        rebuiltAt = now
-        say(stage = "Переподнимаю Amnezia…", log = "♻️ $why — переподнимаю Amnezia на лету (адрес сервера заново, TUN без щели)")
-        com.zen.blaster.core.Blackbox.note("♻️ Amnezia «${p.name}»: переподъём на лету — $why · " +
-            com.zen.blaster.core.NetInfo.line(this))
-        com.zen.blaster.core.Resolver.forgetAll()
-        val ip = Resolver.resolve(p.host) ?: serverIp.ifEmpty { null }
-        if (ip == null) { say(log = "… адрес ${p.host} не разрешился — жду сеть"); return false }
-        if (ip != serverIp && serverIp.isNotEmpty()) say(log = "🔎 Сервер сменил адрес: $serverIp → $ip")
-        val pfd = try { buildTun(p) } catch (_: Throwable) { null }
-            ?: run { say(log = "… новый TUN не построился — держу прежний"); return false }
-        AmneziaCore.down()
-        try { tunFd?.close() } catch (_: Exception) {}
-        tunFd = pfd
-        val h = AmneziaCore.up("zen0", pfd.detachFd(), AmneziaCore.buildUapi(p, ip, legacyCore, antiMl = opts.antiMl))
-        if (h < 0) { fail("ядро AmneziaWG не поднялось заново: ${AmneziaCore.lastError()}"); return false }
-        for (s in AmneziaCore.sockets()) protect(s)
-        serverIp = ip
-        say(stage = "")
-        return true
+        if (!rebuildBusy.compareAndSet(false, true)) return false
+        try {
+            val gen = epoch.get()
+            rebuiltAt = now
+            say(stage = "Переподнимаю Amnezia…", log = "♻️ $why — переподнимаю Amnezia на лету (адрес сервера заново, TUN без щели)")
+            com.zen.blaster.core.Blackbox.note("♻️ Amnezia «${p.name}»: переподъём на лету — $why · " +
+                com.zen.blaster.core.NetInfo.line(this))
+            com.zen.blaster.core.Resolver.forgetAll()
+            // Сетевой запрос выполняем вне tunLock.
+            val ip = Resolver.resolve(p.host) ?: serverIp.ifEmpty { null }
+            if (ip == null) { say(log = "… адрес ${p.host} не разрешился — жду сеть"); return false }
+            if (epoch.get() != gen) return false
+            if (ip != serverIp && serverIp.isNotEmpty()) say(log = "🔎 Сервер сменил адрес: $serverIp → $ip")
+            val pfd = try { buildTun(p) } catch (_: Throwable) { null }
+                ?: run { say(log = "… новый TUN не построился — держу прежний"); return false }
+            val h = synchronized(tunLock) {
+                if (epoch.get() != gen) { try { pfd.close() } catch (_: Exception) {}; return false }
+                AmneziaCore.down()
+                try { tunFd?.close() } catch (_: Exception) {}
+                tunFd = null
+                val rawFd = pfd.detachFd()
+                AmneziaCore.up("zen0", rawFd, AmneziaCore.buildUapi(p, ip, legacyCore, antiMl = opts.antiMl))
+            }
+            if (h < 0) { fail("ядро AmneziaWG не поднялось заново: ${AmneziaCore.lastError()}"); return false }
+            protectSockets()
+            serverIp = ip
+            say(stage = "")
+            return true
+        } finally {
+            rebuildBusy.set(false)
+        }
     }
 
     // Основное ядро не дозвалось сервера старой ветки — отдаём попытку
@@ -396,8 +484,9 @@ open class ZenAwgService : VpnService() {
     //
     // 24 с, а не 15 (3.9.9): вторая попытка через полминуты на Tele2 проходила
     // за 2–4 с — то есть хватало нового потока и времени. Новый порт — каждые 5 с.
-    private fun waitHandshake(): Boolean {
+    private fun waitHandshake(gen: Int): Boolean {
         for (i in 1..48) {
+            if (epoch.get() != gen) return false
             val cfg = AmneziaCore.config()
             val hs = cfg.lines().firstOrNull { it.startsWith("last_handshake_time_sec=") }
                 ?.substringAfter('=')?.toLongOrNull() ?: 0
@@ -411,7 +500,7 @@ open class ZenAwgService : VpnService() {
             // UDP-поток (адрес+порт): новый порт для него — новый поток.
             if (i % 10 == 0 && i < 48) try {
                 if (AmneziaCore.rebind()) {
-                    for (s in AmneziaCore.sockets()) protect(s)
+                    protectSockets()
                     say(log = "🔀 Рукопожатия нет ${i / 2} с — шлю с нового порта")
                 }
             } catch (_: Throwable) {}
@@ -497,31 +586,11 @@ open class ZenAwgService : VpnService() {
         return -1
     }
 
-    @Volatile private var lastPing = -1
-
-    // СТОРОЖ КАНАЛА AMNEZIA.
-    //
-    // 15.10.2026 канал Amnezia шесть раз молчал от полуминуты до пяти с
-    // половиной минут — и не только при обрыве сети: в 09:08 сессия данных
-    // жила, а туннель молчал четыре с половиной минуты и потом сам ожил.
-    // Почерк фильтра, который держится за конкретный UDP-поток (адрес и
-    // порт): новый поток он пропускает. Сторож при этом только писал «не
-    // отвечает» и ждал.
-    //
-    // Теперь по ступеням, пока канал молчит и байты не идут:
-    //   1-й провал  — встряска радио (модем мог уснуть или съехать на EDGE);
-    //   2-й         — новый исходный порт: для оператора это новый поток;
-    //   дальше      — новый порт раз в ~минуту тишины.
-    // Полного переподъёма здесь нет сознательно: на плохой сети его
-    // рукопожатие может не уложиться в 15 с, и тогда туннель погас бы
-    // совсем — хуже, чем молчание. Само рукопожатие WireGuard повторяет
-    // каждые 5 с, пока есть что слать, — ему нужен только живой путь.
-    private fun startPing() {
+    private fun startPing(sg: Int) {
         Thread({
             var misses = 0
-            while (statsRunning) {
+            while (statsRunning && statsGen.get() == sg) {
                 val ms = pingOnce().let { if (it > 0) it else pingOnce() }
-                lastPing = ms
                 // В шторке — та же «прибитая» цифра, что у sing-box: лучшая
                 // за полчаса, а не каждый замер (у этого процесса свой Stats).
                 com.zen.blaster.core.Stats.feedPing(ms)
@@ -573,7 +642,7 @@ open class ZenAwgService : VpnService() {
             say(log = "… сменить порт Amnezia не вышло (${AmneziaCore.lastError().ifEmpty { "старое ядро" }})")
             return false
         }
-        for (sock in AmneziaCore.sockets()) protect(sock)
+        protectSockets()
         // Сервер узнаёт новый порт из первого НАШЕГО пакета. Без него всё, что
         // сервер шлёт в паузе, уходило бы на старый порт до следующего
         // keepalive (до 25 с) — шлём пакет сразу.
@@ -599,14 +668,22 @@ open class ZenAwgService : VpnService() {
     // сразу уходят новым путём, а сервер узнаёт новый адрес из первого же.
     private var netCb: android.net.ConnectivityManager.NetworkCallback? = null
     private fun watchNetwork() {
+        unwatchNetwork()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
             @Volatile var current: android.net.Network? = null
             override fun onAvailable(network: android.net.Network) {
                 val was = current
                 current = network
+                if (Build.VERSION.SDK_INT >= 22) try { setUnderlyingNetworks(arrayOf(network)) } catch (_: Throwable) {}
                 if (was != null && was != network && statsRunning)
                     kotlin.concurrent.thread(isDaemon = true) { renewPort("сеть сменилась") }
+            }
+            override fun onLost(network: android.net.Network) {
+                if (current == network) {
+                    current = null
+                    if (Build.VERSION.SDK_INT >= 22) try { setUnderlyingNetworks(null) } catch (_: Throwable) {}
+                }
             }
         }
         val req = android.net.NetworkRequest.Builder()
@@ -616,8 +693,9 @@ open class ZenAwgService : VpnService() {
         try {
             val h = android.os.Handler(android.os.Looper.getMainLooper())
             if (Build.VERSION.SDK_INT >= 31) cm.registerBestMatchingNetworkCallback(req, cb, h)
-            else cm.requestNetwork(req, cb, h)
+            else cm.registerNetworkCallback(req, cb, h)
             netCb = cb
+            Resolver.physical()?.let { if (Build.VERSION.SDK_INT >= 22) try { setUnderlyingNetworks(arrayOf(it)) } catch (_: Throwable) {} }
         } catch (_: Throwable) {}
     }
 
@@ -633,9 +711,10 @@ open class ZenAwgService : VpnService() {
     private fun startStats() {
         if (statsRunning) return
         statsRunning = true
+        val sg = statsGen.incrementAndGet()
         com.zen.blaster.core.Stats.reset()       // окно «лучшего пинга» — с нуля
         rxAt = 0L
-        startPing()
+        startPing(sg)
         watchNetwork()
         com.zen.blaster.core.RadioKeeper.turbo = com.zen.blaster.core.Prefs(this).turbo
         com.zen.blaster.core.RadioKeeper.start(this) { say(log = it) }
@@ -667,7 +746,7 @@ open class ZenAwgService : VpnService() {
             fun renewDue(el: Long) = renews < 3 || el - renewEl >= 60_000L
             var heldFrom = android.os.SystemClock.elapsedRealtime()
             var rotateAt = android.os.SystemClock.elapsedRealtime() + gap()
-            while (statsRunning) {
+            while (statsRunning && statsGen.get() == sg) {
                 try {
                     val (rx, tx) = AmneziaCore.traffic()
                     val now = System.currentTimeMillis()
@@ -743,6 +822,8 @@ open class ZenAwgService : VpnService() {
     }
 
     private fun stop() {
+        epoch.incrementAndGet()
+        statsGen.incrementAndGet()
         com.zen.blaster.core.Blackbox.abandon("туннель остановлен")
         if (legacyCore) com.zen.blaster.core.Prefs(this).awgLegacyRunning = false
         statsRunning = false
@@ -750,9 +831,11 @@ open class ZenAwgService : VpnService() {
         releaseAwake()
         unwatchNetwork()
         com.zen.blaster.core.RadioKeeper.stop()
-        AmneziaCore.down()
-        try { tunFd?.close() } catch (_: Exception) {}
-        tunFd = null
+        synchronized(tunLock) {
+            AmneziaCore.down()
+            try { tunFd?.close() } catch (_: Exception) {}
+            tunFd = null
+        }
         // Передали попытку запасному ядру — для интерфейса туннель не
         // «отключился», он переезжает. Иначе кнопка мигнула бы в «выкл».
         if (!handedOver) say(connected = false)
@@ -798,7 +881,12 @@ open class ZenAwgService : VpnService() {
         super.onTaskRemoved(rootIntent)
     }
 
-    override fun onDestroy() { stop(); super.onDestroy() }
+    override fun onDestroy() {
+        if (com.zen.blaster.core.Bypass.protector === ownProtectorTcp) com.zen.blaster.core.Bypass.protector = null
+        if (com.zen.blaster.core.Bypass.protectorUdp === ownProtectorUdp) com.zen.blaster.core.Bypass.protectorUdp = null
+        stop()
+        super.onDestroy()
+    }
     override fun onRevoke() { stop(); super.onRevoke() }
 
     // ------------------------------------------------------- связь с UI
@@ -813,6 +901,15 @@ open class ZenAwgService : VpnService() {
         connected?.let { com.zen.blaster.core.Prefs(this).awgRunning = it }
         val i = Intent(BROADCAST).setPackage(packageName)
         connected?.let { i.putExtra(B_CONNECTED, it) }
+        // The VPN runs in another process. Report the actual peer, including after a
+        // network change or UI restart. The public exit address is a different value.
+        if (connected != false && serverIp.isNotBlank() && (connected == true || up != null || stage == "")) {
+            profile?.let {
+                i.putExtra(B_ENDPOINT, it.endpoint)
+                i.putExtra(B_SERVER_IP, serverIp)
+                i.putExtra(B_CORE, AmneziaCore.label())
+            }
+        }
         stage?.let { i.putExtra(B_STAGE, it) }
         // В журнал — отсюда же: приложение закрыто чаще, чем открыто, а
         // раньше строки Amnezia попадали в файл, только пока его экран
@@ -842,7 +939,7 @@ open class ZenAwgService : VpnService() {
             android.app.PendingIntent.FLAG_IMMUTABLE)
 
         val p = profile
-        val text = overrideText ?: ("↓ ${fmt(lastDown)}   ↑ ${fmt(lastUp)}" +
+        val text = overrideText ?: ("↓ ${com.zen.blaster.core.Stats.fmtSpeed(lastDown)}   ↑ ${com.zen.blaster.core.Stats.fmtSpeed(lastUp)}" +
             com.zen.blaster.core.Stats.shownPing.value.let { if (it > 0) "   · $it мс" else "" })
         return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle(p?.name ?: "ZEN NITRO · AmneziaWG")
@@ -855,12 +952,6 @@ open class ZenAwgService : VpnService() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, "Отключить", stopPi)
             .build()
-    }
-
-    private fun fmt(b: Long): String = when {
-        b >= 1024 * 1024 -> "%.1f МБ/с".format(b / 1048576.0)
-        b >= 1024 -> "%.0f КБ/с".format(b / 1024.0)
-        else -> "$b Б/с"
     }
 
     private fun updateNotif(text: String?) {

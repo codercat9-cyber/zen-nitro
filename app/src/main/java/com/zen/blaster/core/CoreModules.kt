@@ -124,7 +124,8 @@ object CoreModules {
             val maxApi = API[m.core] ?: return@mapNotNull null
             if (m.abi != abi || m.api > maxApi || m.minApp > appCode) return@mapNotNull null
             if (m.version.isEmpty() || m.file.isEmpty() || m.size <= 0 || m.sha256.length != 64) return@mapNotNull null
-            if (m.file.contains('/') || m.file.contains("..")) return@mapNotNull null
+            if (m.version.contains('/') || m.version.contains('\\') || m.version.contains("..")) return@mapNotNull null
+            if (m.file.contains('/') || m.file.contains('\\') || m.file.contains("..")) return@mapNotNull null
             m
         }
     } catch (_: Throwable) { emptyList() }
@@ -140,16 +141,28 @@ object CoreModules {
         // http — только до своей машины (127.0.0.1 через adb reverse — проверка
         // свежих модулей до выкладки). Подмены это не открывает: манифест
         // подписан, у каждого файла sha256 — чужое не встанет и по http.
-        val local = custom.startsWith("http://127.0.0.1") || custom.startsWith("http://localhost")
-        return (listOf(DEFAULT_SOURCE) + listOf(custom).filter { it.startsWith("https://") || local })
+        val local = try {
+            val uri = java.net.URI(custom)
+            uri.scheme.equals("http", ignoreCase = true) &&
+                (uri.host.equals("127.0.0.1") || uri.host.equals("localhost", ignoreCase = true))
+        } catch (_: Throwable) { false }
+        val https = try {
+            val uri = java.net.URI(custom)
+            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+        } catch (_: Throwable) { false }
+        return (listOf(DEFAULT_SOURCE) + listOf(custom).filter { https || local })
             .map { if (it.endsWith("/")) it else "$it/" }.distinct()
     }
 
-    private fun http(): okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder()
-        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-        .callTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
+    private val baseHttp: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun http(): okhttp3.OkHttpClient = baseHttp
 
     // ДВА ПУТИ ДО СЕРВЕРА МОДУЛЕЙ: напрямую (мимо туннеля, через protect —
     // см. Bypass), не вышло — через сам туннель. 10.11.2026, журнал с realme
@@ -202,6 +215,17 @@ object CoreModules {
                 if (!verify(body, sig)) {
                     onLog("⛔ Модули ядер: подпись манифеста не сошлась (${host(src)}) — не беру")
                     continue
+                }
+                val seq = try { JSONObject(String(body)).optLong("seq", -1L) } catch (_: Throwable) { -1L }
+                val sp = ctx.getSharedPreferences("zen_cores_seq", Context.MODE_PRIVATE)
+                val seqKey = "seq_${host(src)}"
+                if (seq >= 0L) {
+                    val seenSeq = sp.getLong(seqKey, -1L)
+                    if (seq < seenSeq) {
+                        onLog("⛔ Модули ядер: обнаружен откат манифеста (${host(src)}, seq=$seq < $seenSeq)")
+                        continue
+                    }
+                    if (seq > seenSeq) sp.edit().putLong(seqKey, seq).apply()
                 }
                 all += parse(String(body), abi(), com.zen.blaster.BuildConfig.VERSION_CODE)
                     .map { it.copy(source = src) }
@@ -286,11 +310,30 @@ object CoreModules {
         }
     }
 
-    // Активный модуль слота — только если файл на месте и размер цел.
+    private val verifiedCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    // Активный модуль слота — только если файл на месте и его SHA-256 сходится.
     fun active(ctx: Context, slot: String): Active? = try {
         val o = readState(ctx).optJSONObject(slot) ?: return null
-        val a = Active(o.optString("version"), o.optString("path"), o.optString("sha256"), o.optInt("fails"))
-        if (a.path.isEmpty() || !File(a.path).canRead()) null else a
+        val a = Active(o.optString("version"), o.optString("path"), o.optString("sha256").lowercase(), o.optInt("fails"))
+        if (a.path.isEmpty() || a.sha256.length != 64) return null
+        val f = File(a.path)
+        if (!f.canRead()) return null
+        val stamp = f.length() to f.lastModified()
+        if (verifiedCache[a.path] != stamp) {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            f.inputStream().use { inp ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = inp.read(buf); if (n < 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            val hex = md.digest().joinToString("") { "%02x".format(it) }
+            if (hex != a.sha256) return null
+            verifiedCache[a.path] = stamp
+        }
+        a
     } catch (_: Throwable) { null }
 
     // Вернуться на встроенное ядро.

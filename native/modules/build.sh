@@ -56,7 +56,7 @@ for A in $ABIS; do
   IFS=: read ABI GA CC <<<"$A"
   ( cd "$WORK/Xray-core-$XRAY_TAG"
     GOOS=android GOARCH=$GA GOARM=7 CGO_ENABLED=1 CC="$NDK/$CC-clang" \
-    go build -trimpath -buildvcs=false -buildmode=pie \
+    "$HERE/xray-go.sh" "$XRAY_TAG" build -trimpath -buildvcs=false -buildmode=pie \
       -ldflags="-s -w -buildid= -checklinkname=0 -X github.com/xtls/xray-core/core.build=zen" \
       -o "$OUT/xray-$XV-$ABI" ./main )
   echo "  $ABI: $(stat -c%s "$OUT/xray-$XV-$ABI") байт"

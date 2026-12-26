@@ -132,7 +132,10 @@ object XrayConfigParser {
     // сам уходит с того, что завис. Мы из такого конфига берём один выход —
     // и запасных нет. Пока это так, журнал должен прямо говорить, что в
     // подписке была группа и сколько в ней серверов.
+    // Типы выходов, которые считаем прокси-группой (для журнала groups()).
     private val PROXY = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard")
+    // Поддерживаемые nodeFrom() для импорта отдельной ноды.
+    private val PARSED_PROXY = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2")
 
     // Группа ли это: два и больше настоящих выхода или балансировщик.
     fun isGroup(cfg: JSONObject): Boolean {
@@ -205,8 +208,7 @@ object XrayConfigParser {
                 "grpc" -> st.optJSONObject("grpcSettings")?.let {
                     svc = it.optString("serviceName")
                 }
-                "xhttp", "splithttp" -> st.optJSONObject("xhttpSettings")
-                    ?: st.optJSONObject("splithttpSettings")?.let { }
+                "xhttp", "splithttp" -> Unit // разбор ниже для обоих имён сразу
                 "httpupgrade" -> st.optJSONObject("httpupgradeSettings")?.let {
                     path = it.optString("path"); host = it.optString("host")
                 }
@@ -219,17 +221,25 @@ object XrayConfigParser {
 
             when (proto) {
                 "vless", "vmess" -> {
-                    val v = o.optJSONObject("settings")?.optJSONArray("vnext")
-                        ?.optJSONObject(0) ?: continue
-                    val user = v.optJSONArray("users")?.optJSONObject(0) ?: continue
+                    // Current Xray exports can put address, port and id directly
+                    // in settings. Keep the legacy vnext/users variant as well.
+                    val settings = o.optJSONObject("settings") ?: continue
+                    val v = settings.optJSONArray("vnext")?.optJSONObject(0) ?: settings
+                    val user = v.optJSONArray("users")?.optJSONObject(0) ?: v
+                    val address = v.optString("address")
+                    val port = v.optInt("port", 443)
+                    val id = user.optString("id")
+                    if (address.isBlank() || id.isBlank() || port !in 1..65535) continue
                     return Node(
-                        type = "VLESS",
+                        type = if (proto == "vmess") "VMess" else "VLESS",
                         name = name,
-                        addr = v.optString("address"),
-                        port = v.optInt("port", 443),
-                        uuid = user.optString("id"),
-                        encryption = user.optString("encryption").takeIf { it != "none" } ?: "",
-                        flow = user.optString("flow"),
+                        addr = address,
+                        port = port,
+                        uuid = id,
+                        alterId = if (proto == "vmess") user.optInt("alterId", 0) else 0,
+                        encryption = if (proto == "vmess") user.optString("security").ifEmpty { user.optString("encryption").ifEmpty { "auto" } }
+                            else user.optString("encryption").takeIf { it != "none" } ?: "",
+                        flow = if (proto == "vmess") "" else user.optString("flow"),
                         sni = sni,
                         pbk = reality?.optString("publicKey") ?: "",
                         sid = reality?.optString("shortId") ?: "",

@@ -81,8 +81,19 @@ object Resolver {
         private set
     fun attach(ctx: android.content.Context) { app = ctx.applicationContext }
 
-    fun isIpLiteral(s: String): Boolean =
-        s.isNotEmpty() && (s.all { it.isDigit() || it == '.' } || s.contains(':'))
+    fun isIpLiteral(s: String): Boolean {
+        if (s.isEmpty()) return false
+        val clean = s.trim('[', ']')
+        if (clean.contains(':')) {
+            if (!clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }) return false
+            return clean.count { it == ':' } >= 2 && clean.length <= 45
+        }
+        val parts = clean.split('.')
+        if (parts.size != 4) return false
+        return parts.all { p ->
+            p.isNotEmpty() && p.length <= 3 && p.all { it.isDigit() } && (p.toIntOrNull() ?: 999) in 0..255
+        }
+    }
 
     // Жив ли конкретный резолвер. Спрашиваем у него заведомо существующее имя:
     // ответ с адресом — значит работает, всё остальное — нет.
@@ -102,9 +113,23 @@ object Resolver {
     private class Hit(val ip: String, val until: Long)
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Hit>()
     private const val TTL = 5L * 60 * 1000
+    private const val CACHE_MAX = 512
+    private const val KNOWN_MAX = 256
+    private const val MAX_DOH_BYTES = 64 * 1024
 
     fun forget(host: String) { cache.remove(host) }
     fun forgetAll() { cache.clear() }
+
+    private fun putCache(host: String, ip: String) {
+        if (cache.size >= CACHE_MAX) {
+            val now = System.currentTimeMillis()
+            cache.entries.removeIf { now >= it.value.until }
+            if (cache.size >= CACHE_MAX) {
+                cache.keys.take(cache.size - CACHE_MAX + 1).forEach { cache.remove(it) }
+            }
+        }
+        cache[host] = Hit(ip, System.currentTimeMillis() + TTL)
+    }
 
     // Сбрасываем «мёртвую метку» DoH. После смены сети ТСПУ мог смениться,
     // и DoH снова жив. Без этого клиент сидит на системном DNS целую минуту
@@ -131,7 +156,7 @@ object Resolver {
         try {
             val (ip, trusted) = resolveUncached(host)
             if (ip != null && trusted) {
-                cache[host] = Hit(ip, System.currentTimeMillis() + TTL)
+                putCache(host, ip)
                 remember(host, ip)
             }
             return ip
@@ -156,7 +181,7 @@ object Resolver {
     //  Опоздавший ответ DoH всё равно освежит запись — к следующему разу.
     private const val KNOWN = "resolver_known"
     private const val FAST_MS = 2_500L
-    private val bg = java.util.concurrent.Executors.newCachedThreadPool { r ->
+    private val bg = java.util.concurrent.Executors.newFixedThreadPool(8) { r ->
         Thread(r, "zen-resolve").apply { isDaemon = true }
     }
 
@@ -176,7 +201,13 @@ object Resolver {
     private fun remember(host: String, ip: String) {
         try {
             val sp = app?.getSharedPreferences(KNOWN, 0) ?: return
-            if (sp.getString(host, null) != ip) sp.edit().putString(host, ip).apply()
+            if (sp.getString(host, null) == ip) return
+            val ed = sp.edit()
+            val all = sp.all
+            if (all.size >= KNOWN_MAX && !all.containsKey(host)) {
+                all.keys.take(all.size - KNOWN_MAX + 1).forEach { ed.remove(it) }
+            }
+            ed.putString(host, ip).apply()
         } catch (_: Throwable) {}
     }
 
@@ -205,7 +236,7 @@ object Resolver {
         val doh = java.util.concurrent.CompletableFuture.supplyAsync({ parallelDoh(host) }, bg)
         doh.thenAccept { ip ->
             if (ip != null) {
-                cache[host] = Hit(ip, System.currentTimeMillis() + TTL)
+                putCache(host, ip)
                 remember(host, ip)
             }
         }
@@ -243,14 +274,24 @@ object Resolver {
     private fun parallelDoh(host: String): String? {
         val order = (listOf(preferred).filter { it.isNotEmpty() && it != "local" } + FALLBACK)
             .distinct()
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(order.size)
-        return try {
-            val tasks = order.map { base ->
-                java.util.concurrent.Callable { ask(base, host) ?: throw java.io.IOException("нет") }
+        val done = java.util.concurrent.CompletableFuture<String?>()
+        val left = java.util.concurrent.atomic.AtomicInteger(order.size)
+        val futures = order.map { base ->
+            bg.submit {
+                try {
+                    val ip = ask(base, host)
+                    if (ip != null) done.complete(ip)
+                } catch (_: Throwable) {
+                } finally {
+                    if (left.decrementAndGet() == 0) done.complete(null)
+                }
             }
-            // invokeAny вернёт первый УСПЕШНЫЙ и снимет остальные.
-            pool.invokeAny(tasks, 6, java.util.concurrent.TimeUnit.SECONDS)
-        } catch (_: Throwable) { null } finally { pool.shutdownNow() }
+        }
+        return try {
+            done.get(6, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: Throwable) { null } finally {
+            futures.forEach { it.cancel(true) }
+        }
     }
 
     // DoT (RFC 7858, порт 853/TLS) поверх защищённого сокета — обходит перехват UDP/53.
@@ -267,7 +308,13 @@ object Resolver {
                     raw.connect(java.net.InetSocketAddress(srv, 853), 2500)
                     raw.soTimeout = 2500
                     (sf.createSocket(raw, srv, 853, true) as javax.net.ssl.SSLSocket).use { tls ->
+                        // Проверяем совпадение сертификата с IP/именем DoT-сервера (RFC 7858).
+                        tls.sslParameters = tls.sslParameters.apply {
+                            endpointIdentificationAlgorithm = "HTTPS"
+                        }
                         tls.startHandshake()
+                        val hv = javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
+                        if (!hv.verify(srv, tls.session)) continue
                         val out = tls.outputStream
                         out.write(framed); out.flush()
                         val resp = readTcpDns(tls.inputStream)
@@ -341,7 +388,7 @@ object Resolver {
             .header("Accept", "application/dns-message")
             .build()
         val bytes = http().newCall(req).execute().use { r ->
-            if (!r.isSuccessful) null else r.body?.bytes()
+            if (!r.isSuccessful) null else readLimited(r.body, MAX_DOH_BYTES)
         }
         bytes?.let { parseAnswer(it) }
     } catch (_: Throwable) { null }
@@ -368,16 +415,35 @@ object Resolver {
         return out.toByteArray()
     }
 
+    private fun readLimited(body: okhttp3.ResponseBody?, maxBytes: Int): ByteArray? {
+        val src = body?.byteStream() ?: return null
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        while (true) {
+            val n = src.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     // Достать первый адрес типа A. Имена в ответе бывают сжаты указателями
     // (0xC0), поэтому просто перешагиваем имя, а не разбираем его.
-    private fun parseAnswer(b: ByteArray): String? {
+    internal fun parseAnswer(b: ByteArray): String? {
         if (b.size < 12) return null
+        val flags = ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
+        if ((flags and 0x8000) == 0) return null   // QR должен быть 1 (ответ)
+        if ((flags and 0x000F) != 0) return null   // RCODE должен быть 0 (NOERROR)
         val qd = ((b[4].toInt() and 0xFF) shl 8) or (b[5].toInt() and 0xFF)
         val an = ((b[6].toInt() and 0xFF) shl 8) or (b[7].toInt() and 0xFF)
         if (an <= 0) return null
         var p = 12
         repeat(qd) {
             p = skipName(b, p)
+            if (p + 4 > b.size) return null
             p += 4                            // тип + класс
         }
         repeat(an) {
@@ -385,12 +451,14 @@ object Resolver {
             p = skipName(b, p)
             if (p + 10 > b.size) return null
             val type = ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
+            val rrClass = ((b[p + 2].toInt() and 0xFF) shl 8) or (b[p + 3].toInt() and 0xFF)
             val len = ((b[p + 8].toInt() and 0xFF) shl 8) or (b[p + 9].toInt() and 0xFF)
             p += 10
-            if (type == 1 && len == 4 && p + 4 <= b.size) {
+            if (type == 1 && rrClass == 1 && len == 4 && p + 4 <= b.size) {
                 return "${b[p].toInt() and 0xFF}.${b[p + 1].toInt() and 0xFF}." +
                        "${b[p + 2].toInt() and 0xFF}.${b[p + 3].toInt() and 0xFF}"
             }
+            if (p + len > b.size) return null
             p += len                          // не A (CNAME и прочее) — дальше
         }
         return null
@@ -414,7 +482,9 @@ object Resolver {
         val req = okhttp3.Request.Builder()
             .url("$base?name=$host&type=A")
             .header("Accept", "application/dns-json").build()
-        val body = http().newCall(req).execute().use { it.body?.string().orEmpty() }
+        val body = http().newCall(req).execute().use { r ->
+            if (!r.isSuccessful) "" else readLimited(r.body, MAX_DOH_BYTES)?.let { String(it, Charsets.UTF_8) }.orEmpty()
+        }
         val ans = JSONObject(body).optJSONArray("Answer")
         var out: String? = null
         if (ans != null) for (i in 0 until ans.length()) {
@@ -429,41 +499,31 @@ object Resolver {
     // Клиент пересобирается, когда меняется сеть под нами: на новом канале
     // прежние сокеты мертвы, а имя надо разрешить прямо сейчас.
     @Volatile private var boundTo: android.net.Network? = null
-    @Volatile private var client: okhttp3.OkHttpClient? = null
-
-    private fun http(): okhttp3.OkHttpClient {
-        val net = physical()
-        client?.let { if (net == boundTo) return it }
-        val b = okhttp3.OkHttpClient.Builder()
+    private val sharedClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
             .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
             .proxy(java.net.Proxy.NO_PROXY)
-        // ПИННИНГА СЕРТИФИКАТОВ ЗДЕСЬ НЕТ — И ЭТО РЕШЕНИЕ, А НЕ ЗАБЫВЧИВОСТЬ.
-        //
-        // 30 сентября 2026 его сюда добавили: зашили отпечатки корневых
-        // сертификатов пяти резолверов. Проверка живыми соединениями на
-        // следующий день показала, что верен ОДИН из пяти. Quad9 уже сидит
-        // на DigiCert G3, а не G2; AdGuard — на ZeroSSL; Cloudflare — на
-        // SSL.com; Mullvad — на новом корне Let's Encrypt. Каждый запрос к ним
-        // падал с «pinning failure», резолвер считался мёртвым, и DNS тихо
-        // держался на запасных — причём Quad9 у людей стоит по умолчанию.
-        //
-        // Это не опечатка, это природа пиннинга: провайдеры меняют цепочку
-        // когда хотят, и каждая смена кладёт DNS всем до следующего
-        // обновления приложения. А защищает он от угрозы, которой в наших
-        // условиях нет: ТСПУ не подменяет сертификат на DoH, он рвёт
-        // соединение. Подделать сертификат 9.9.9.9 без доверенного корня
-        // нельзя, а корни Минцифры в системное хранилище Android сами не
-        // ставятся. Системной проверки цепочки здесь достаточно.
-        // Прибиваем сокет к настоящему каналу. Без этого запрос уходит по
-        // «активной сети», а в момент подъёма туннеля активная сеть — это
-        // наш же полумёртвый tun с DNS на 172.19.0.2.
-        // Через protect(), а не привязкой к сети: внутри своего туннеля
-        // привязку Android запрещает (EPERM) — см. Bypass.
-        b.socketFactory(Bypass.factory)
-        val c = b.build()
-        boundTo = net; client = c
-        return c
+            .socketFactory(Bypass.factory)
+            .build()
+    }
+
+    private fun http(): okhttp3.OkHttpClient {
+        val net = physical()
+        val prev = boundTo
+        if (net != prev) {
+            synchronized(this) {
+                if (net != boundTo) {
+                    boundTo = net
+                    // На новой сети сбрасываем старые соединения, не плодя новые
+                    // OkHttpClient/Dispatcher/TaskRunner на каждый поток bg.
+                    if (prev != null) {
+                        try { sharedClient.connectionPool.evictAll() } catch (_: Throwable) {}
+                    }
+                }
+            }
+        }
+        return sharedClient
     }
 
     // Первая сеть, которая даёт интернет и НЕ является чьим-либо туннелем.

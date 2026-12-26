@@ -140,6 +140,7 @@ class Prefs(context: Context) {
         ConfigBuilder.userBlock = lines(routeBlock)
         ConfigBuilder.userProxy = lines(routeProxy)
         ConfigBuilder.userDirect = lines(routeDirect)
+        ConfigBuilder.structuredRules = RouteRules.parseList(routeRulesJson)
         XrayEngine.memLimitMb = memLimitMb
         XrayEngine.gogc = MemTune.gogc(gcMode)
     }
@@ -328,8 +329,11 @@ class Prefs(context: Context) {
         set(v) = sp.edit().putBoolean("localAuth", v).apply()
 
     val localUser: String
-        get() = sp.getString("localUser", null) ?: ("zen_" + (1..6).map { "0123456789abcdef".random() }
-            .joinToString("")).also { sp.edit().putString("localUser", it).apply() }
+        get() = sp.getString("localUser", null) ?: run {
+            val abc = "0123456789abcdef"
+            val r = java.security.SecureRandom()
+            "zen_" + (1..8).map { abc[r.nextInt(abc.length)] }.joinToString("")
+        }.also { sp.edit().putString("localUser", it).apply() }
 
     val localPass: String
         get() = sp.getString("localPass", null) ?: newSecret().also { sp.edit().putString("localPass", it).apply() }
@@ -342,10 +346,25 @@ class Prefs(context: Context) {
         return (1..20).map { abc[r.nextInt(abc.length)] }.joinToString("")
     }
 
-    // Цветовая тема (ui/Theme.kt, ZEN_THEMES).
+    // Цветовая тема (ui/theme/ZenColorRoles.kt, ZEN_THEMES).
     var themeId: String
         get() = sp.getString("themeId", "neon") ?: "neon"
         set(v) = sp.edit().putString("themeId", v).apply()
+
+    // Режим яркости: dark | light | system (по умолчанию dark — привычно ночью).
+    var themeMode: String
+        get() = sp.getString("themeMode", "dark") ?: "dark"
+        set(v) = sp.edit().putString("themeMode", v).apply()
+
+    // AMOLED: чисто чёрный #000000 вместо графитового #141218 в тёмном режиме.
+    var amoledMode: Boolean
+        get() = sp.getBoolean("amoledMode", false)
+        set(v) = sp.edit().putBoolean("amoledMode", v).apply()
+
+    // Dynamic Color (Monet, Android 12+): палитра из обоев с fallback на бренд.
+    var dynamicColor: Boolean
+        get() = sp.getBoolean("dynamicColor", false)
+        set(v) = sp.edit().putBoolean("dynamicColor", v).apply()
 
     companion object {
         const val PROXY_PORT = 2080
@@ -496,6 +515,8 @@ class Prefs(context: Context) {
     // особенно когда туннель как раз рвётся. Раньше пустой ответ затирал
     // список, и приложение оставалось с нулём серверов. Держим последний
     // удачный список на диске.
+
+    internal fun cacheSnapshot() = sp.getString("nodeCache", null)
 
     fun cachedNodes(): List<com.zen.blaster.model.Node> {
         val raw = sp.getString("nodeCache", null) ?: return emptyList()
@@ -1101,7 +1122,8 @@ class Prefs(context: Context) {
     fun ensureLanPass(): String {
         if (lanPass.isEmpty()) {
             val abc = "abcdefghijkmnpqrstuvwxyz23456789"   // без похожих 0/o, 1/l
-            lanPass = (1..10).map { abc.random() }.joinToString("")
+            val r = java.security.SecureRandom()
+            lanPass = (1..16).map { abc[r.nextInt(abc.length)] }.joinToString("")
         }
         return lanPass
     }
@@ -1145,7 +1167,11 @@ class Prefs(context: Context) {
     // сборку сам и не хочет, чтобы клиент куда-то стучался.
     var updateUrl: String
         get() = sp.getString("updUrl", DEFAULT_UPDATE_URL) ?: DEFAULT_UPDATE_URL
-        set(v) = sp.edit().putString("updUrl", v.trim()).apply()
+        set(v) {
+            if (updateUrl == v.trim()) return
+            forgetUpdate()
+            sp.edit().putString("updUrl", v.trim()).remove("updAt").apply()
+        }
 
     var updCheckedAt: Long
         get() = sp.getLong("updAt", 0L)
@@ -1182,23 +1208,102 @@ class Prefs(context: Context) {
         get() = sp.getInt("geoVer", 0)
         set(v) = sp.edit().putInt("geoVer", v).apply()
 
-    fun subscriptions(): List<Subscription> {
-        val raw = sp.getString("subs", null) ?: return defaultSubs()
-        val arr = JSONArray(raw)
-        val all = (0 until arr.length()).map {
-            val o = arr.getJSONObject(it); Subscription(o.getString("name"), o.getString("url"))
-        }
-        // Одна и та же ссылка дважды — одна подписка, а не две: 18.10.2026
-        // Ultra от Sirius оказалась в списке дважды, и её ноды шли двумя
-        // группами. Лишнее убираем и сохраняем уже без дублей.
-        val uniq = all.distinctBy { it.url.trim() }
-        if (uniq.size != all.size) saveSubscriptions(uniq)
-        return uniq
+    // Произвольные цепочки прокси (Phase 2).
+    var chainsJson: String
+        get() = sp.getString("chains", "[]") ?: "[]"
+        set(v) = sp.edit().putString("chains", v).apply()
+    fun chains(): List<ChainProfile> = Chains.parseList(chainsJson)
+    fun saveChains(list: List<ChainProfile>) { chainsJson = Chains.serializeList(list); Transfer.autoBackup(ctx, this) }
+
+    // Пользовательские AutoSelector (Phase 2).
+    var autoSelectorsJson: String
+        get() = sp.getString("autoSelectors", "[]") ?: "[]"
+        set(v) = sp.edit().putString("autoSelectors", v).apply()
+    fun autoSelectors(): List<AutoSelectorProfile> = AutoSelector.parseList(autoSelectorsJson)
+    fun saveAutoSelectors(list: List<AutoSelectorProfile>) { autoSelectorsJson = AutoSelector.serializeList(list); Transfer.autoBackup(ctx, this) }
+
+    // Отредактированные / ручные структурированные ноды (Phase 3).
+    var manualNodesJson: String
+        get() = sp.getString("manualNodes", "[]") ?: "[]"
+        set(v) = sp.edit().putString("manualNodes", v).apply()
+
+    // Структурированные правила маршрутизации (Phase 4).
+    var routeRulesJson: String
+        get() = sp.getString("routeRules", "") ?: ""
+        set(v) = sp.edit().putString("routeRules", v).apply()
+
+    // Автообновление подписок (Phase 5).
+    var subServerHours: Int
+        get() = sp.getInt("subServerHours", 0)
+        set(v) = sp.edit().putInt("subServerHours", v).apply()
+    var subAutoUpdateHours: Int
+        get() = sp.getInt("subAutoHours", 0)
+        set(v) = sp.edit().putInt("subAutoHours", v).apply()
+    var subRespectServerInterval: Boolean
+        get() = sp.getBoolean("subRespectInterval", true)
+        set(v) = sp.edit().putBoolean("subRespectInterval", v).apply()
+    var subUpdateWifiOnly: Boolean
+        get() = sp.getBoolean("subUpdateWifiOnly", false)
+        set(v) = sp.edit().putBoolean("subUpdateWifiOnly", v).apply()
+    var subUpdateVpnOnly: Boolean
+        get() = sp.getBoolean("subUpdateVpnOnly", false)
+        set(v) = sp.edit().putBoolean("subUpdateVpnOnly", v).apply()
+
+    // WebDAV (Phase 5).
+    var webdavUrl: String
+        get() = sp.getString("webdavUrl", "") ?: ""
+        set(v) = sp.edit().putString("webdavUrl", v).apply()
+    var webdavUser: String
+        get() = sp.getString("webdavUser", "") ?: ""
+        set(v) = sp.edit().putString("webdavUser", v).apply()
+    var webdavPath: String
+        get() = sp.getString("webdavPath", "ZenNitro") ?: "ZenNitro"
+        set(v) = sp.edit().putString("webdavPath", v).apply()
+    var webdavViaTunnel: Boolean
+        get() = sp.getBoolean("webdavViaTunnel", true)
+        set(v) = sp.edit().putBoolean("webdavViaTunnel", v).apply()
+
+    // Split tunneling mode: "exclude" | "include" (Phase 7).
+    var tunnelProfile: String
+        get() = sp.getString("tunnelProfile", "").orEmpty()
+        set(value) = sp.edit().putString("tunnelProfile", value).apply()
+
+    fun saveRouting(mode: String, apps: Set<String>) {
+        require(mode == "exclude" || (mode == "include" && apps.isNotEmpty()))
+        sp.edit().putString("splitMode", mode).putStringSet("splitApps", apps)
+            .remove("lastCfg").apply()
+        Transfer.autoBackup(ctx, this)
     }
 
+    var splitMode: String
+        get() = sp.getString("splitMode", "exclude") ?: "exclude"
+        set(v) = sp.edit().putString("splitMode", if (v == "include") "include" else "exclude").apply()
+
+    // Автозапуск VPN после загрузки устройства (по умолчанию выкл, Phase 7).
+    var startOnBoot: Boolean
+        get() = sp.getBoolean("startOnBoot", false)
+        set(v) = sp.edit().putBoolean("startOnBoot", v).apply()
+
+    fun subscriptions(): List<Subscription> {
+        val raw = sp.getString("subs", null) ?: return defaultSubs()
+        return try {
+            val arr = JSONArray(raw)
+            val all = (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("name")
+                val url = o.optString("url")
+                if (url.isBlank()) null else Subscription(name, url)
+            }
+            all.distinctBy { it.url.trim() }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
     fun saveSubscriptions(list: List<Subscription>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("name", it.name).put("url", it.url)) }
+        list.distinctBy { it.url.trim() }.forEach { arr.put(JSONObject().put("name", it.name).put("url", it.url)) }
         sp.edit().putString("subs", arr.toString()).apply()
         Transfer.autoBackup(ctx, this)
     }
@@ -1211,7 +1316,7 @@ class Prefs(context: Context) {
     // false — такая ссылка уже есть.
     fun addSubscription(name: String, url: String): Boolean {
         val cur = subscriptions()
-        if (cur.any { it.url.trim() == url.trim() }) return false
+        if (cur.any { SubscriptionSources.key(it.url) == SubscriptionSources.key(url) }) return false
         saveSubscriptions(cur + Subscription(uniqueSubName(name), url))
         return true
     }

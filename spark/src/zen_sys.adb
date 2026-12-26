@@ -350,24 +350,33 @@ package body Zen_Sys with SPARK_Mode => Off is
       pragma Unreferenced (R);
    end Sleep_Us;
 
-   procedure Wait_Sent (Fd : C_Int) is
+   procedure Wait_Sent_Confirmed (Fd : C_Int; Sent : out Boolean) is
       Ti  : Bytes (0 .. 511) := (others => 0);
       Len : C_U32;
    begin
+      Sent := False;
       for I in 1 .. 500 loop
          Len := C_U32 (K.Ti_Size);
          if C_Getsockopt (Fd, K.IPPROTO_TCP, K.TCP_INFO, Ti'Address, Len'Address) /= 0 then
             return;
          end if;
-         --  1 = TCP_ESTABLISHED; старое ядро без notsent_bytes — не ждём.
+         --  1 = TCP_ESTABLISHED; старое ядро без notsent_bytes — не подтверждено.
          if Ti (K.Ti_State) /= 1 or else Natural (Len) < K.Ti_Notsent + 4 then
             return;
          end if;
          if Get_U (Ti, K.Ti_Notsent, 4) = 0 then
+            Sent := True;
             return;
          end if;
          Sleep_Us (200);
       end loop;
+   end Wait_Sent_Confirmed;
+
+   procedure Wait_Sent (Fd : C_Int) is
+      Sent : Boolean;
+   begin
+      Wait_Sent_Confirmed (Fd, Sent);
+      pragma Unreferenced (Sent);
    end Wait_Sent;
 
    procedure Tcp_Stuck (Fd : C_Int; Stuck : out Boolean) is
@@ -464,12 +473,18 @@ package body Zen_Sys with SPARK_Mode => Off is
             if R = C_Long (Count) then
                R := C_Splice (Fds (0), Null_Address, Fd, Null_Address, C_Size (Count), 0);
                if R = C_Long (Count) then
-                  Wait_Sent (Fd);
-                  Md5_Off;
-                  --  Сегмент с подставой ушёл; страница всё ещё в очереди
-                  --  повтора ядра — кладём в неё настоящие байты.
-                  Page := Real (From .. From + Count - 1);
-                  Ok := True;
+                  declare
+                     Sent : Boolean;
+                  begin
+                     Wait_Sent_Confirmed (Fd, Sent);
+                     Md5_Off;
+                     --  Перезаписываем страницу реальными байтами только когда
+                     --  ядро подтвердило отправку подставы (notsent_bytes = 0).
+                     if Sent then
+                        Page := Real (From .. From + Count - 1);
+                        Ok := True;
+                     end if;
+                  end;
                end if;
             end if;
             Md5_Off;

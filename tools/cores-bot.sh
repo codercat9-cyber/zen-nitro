@@ -69,7 +69,7 @@ fi
 # Уже собрано этой же версии и ждёт проверки — второй раз не собираем:
 # ночью только напоминаем, а --publish выкладывает собранное.
 if [ -z "$FORCE" ] && [ "$(cat "$WORK/BUILT" 2>/dev/null)" = "$XR $AWG" ] &&
-   ls "$ZEN"/build/modules/xray-* >/dev/null 2>&1; then
+   "$ZEN/tools/verify-modules.py" "$ZEN/build/modules" "$XR" "$AWG"; then
   echo "уже собрано (xray ${XR#v}, awg $AWG) — сборку пропускаю"
 else
   # Копия набора AmneziaWG с нужной версией — исходники приложения не трогаем.
@@ -82,7 +82,13 @@ else
   # Xray для ПК той же версии — им проверяем, что новое ядро понимает наши конфиги.
   SRC="$WORK/Xray-core-$XR"
   [ -d "$SRC" ] || git clone -q --depth 1 --branch "$XR" https://github.com/XTLS/Xray-core "$SRC"
-  ( cd "$SRC" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$WORK/xray-check-$XR" ./main )
+  ( cd "$SRC"
+    export CGO_ENABLED=0
+    "$ZEN/native/modules/xray-go.sh" "$XR" build -trimpath -ldflags "-s -w" -o "$WORK/xray-check-$XR" ./main
+    if [[ $(printf '%s\n' v26.12.22 "$XR" | sort -V | head -1) == v26.12.22 ]]; then
+      "$ZEN/native/modules/xray-go.sh" "$XR" test -run '^TestZen' ./infra/conf
+    fi )
+  [[ $("$WORK/xray-check-$XR" version | awk 'NR==1 {print $2}') == "${XR#v}" ]] || exit 1
   if ! XRAY="$WORK/xray-check-$XR" XRAY_MODULE=1 "$ZEN/tools/check-configs.sh"; then
     echo "⛔ Xray $XR не принял конфиги Zen — модули НЕ выкладываю"
     notify-send "ZEN NITRO: Xray $XR не принял наши конфиги" \
@@ -102,6 +108,7 @@ else
   "$NM" -D --defined-only "$ZEN"/build/modules/awg-*arm64-v8a.so | grep -q AmneziaCore_awgRebind \
     || { echo "⛔ основное ядро без awgRebind (нужен уровень 2)"; exit 1; }
 
+  "$ZEN/tools/verify-modules.py" "$ZEN/build/modules" "$XR" "$AWG"
   echo "$XR $AWG" > "$WORK/BUILT"
 fi
 if [ -z "$PUBLISH" ]; then
@@ -111,5 +118,5 @@ if [ -z "$PUBLISH" ]; then
     "Xray ${XR#v}, AmneziaWG $AWG — выложить людям: «Zen Ядра» → «Выложить»" 2>/dev/null || true
   exit 0
 fi
-"$SM/tools/publish-cores.sh"
+ZEN_SRC="$ZEN" "$SM/tools/publish-cores.sh"
 echo "=== готово: xray ${XR#v}, awg $AWG"

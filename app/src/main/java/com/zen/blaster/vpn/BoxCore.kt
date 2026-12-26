@@ -1,21 +1,34 @@
 package com.zen.blaster.vpn
 
+import io.nekohasekai.libbox.BridgeOptions
+import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionEvents
+import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.ExchangeContext
+import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.LogIterator
+import io.nekohasekai.libbox.NeighborUpdateListener
+import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.OutboundGroupItemIterator
 import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
 import java.io.File
 
 // ============================================================================
@@ -34,8 +47,8 @@ import java.io.File
 //  не мешает следующему (см. ZenVpnService.closeBox).
 // ============================================================================
 class BoxCore(
-    private val platform: PlatformInterface,
-    private val onLog: (String) -> Unit,
+    platform: PlatformInterface,
+    onLog: (String) -> Unit,
 ) : CommandServerHandler {
 
     companion object {
@@ -65,20 +78,34 @@ class BoxCore(
 
     @Volatile private var server: CommandServer? = null
     @Volatile private var client: CommandClient? = null
+    @Volatile private var onLogRef: ((String) -> Unit)? = onLog
+    private val bridge = PlatformBridge(platform)
     private val detached = java.util.concurrent.atomic.AtomicBoolean(false)
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Бросает исключение, если ядро конфиг не приняло или не поднялось:
     // текст ошибки — тот же, что раньше давал newService/start.
     fun start(config: String) {
-        val s = Libbox.newCommandServer(this, platform)
+        if (detached.get() || closed.get()) return
+        val s = Libbox.newCommandServer(this, bridge)
         server = s
         s.start()
+        if (detached.get() || closed.get()) {
+            try { s.close() } catch (_: Throwable) {}
+            server = null
+            return
+        }
         s.startOrReloadService(config, OverrideOptions().apply {
             autoRedirect = false
             includePackage = Strings(emptyList())
             excludePackage = Strings(emptyList())
         })
+        if (detached.get() || closed.get()) {
+            try { s.closeService() } catch (_: Throwable) {}
+            try { s.close() } catch (_: Throwable) {}
+            server = null
+            return
+        }
         attachLog()
     }
 
@@ -96,7 +123,7 @@ class BoxCore(
         val c = Libbox.newCommandClient(LogSink(), opts)
         client = c
         try { c.connect() } catch (t: Throwable) {
-            onLog("⚠️ Журнал ядра недоступен: ${t.message}")
+            onLogRef?.invoke("⚠️ Журнал ядра недоступен: ${t.message}")
         }
     }
 
@@ -115,6 +142,10 @@ class BoxCore(
     // без адреса.
     fun detach() {
         if (!detached.compareAndSet(false, true)) return
+        // Освобождаем ссылку на ZenVpnService и коллбэк лога сразу: gomobile
+        // держит BoxCore/PlatformBridge в go.Seq.tracker до сборки мусора Go.
+        bridge.release()
+        onLogRef = null
         try { client?.disconnect() } catch (_: Throwable) {}
         client = null
         try { server?.close() } catch (_: Throwable) {}
@@ -135,7 +166,7 @@ class BoxCore(
     override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
     override fun setSystemProxyEnabled(enabled: Boolean) {}
     override fun triggerNativeCrash() {}
-    override fun writeDebugMessage(message: String?) { message?.let(onLog) }
+    override fun writeDebugMessage(message: String?) { message?.let { onLogRef?.invoke(it) } }
     override fun connectSSHAgent(): Int = throw UnsupportedOperationException("ssh agent")
 
     private inner class LogSink : CommandClientHandler {
@@ -143,7 +174,7 @@ class BoxCore(
         // Обрыв потока журнала — не обрыв туннеля, но без журнала сторожа
         // (сертификат, мёртвый интерфейс) слепнут. Скажем об этом в журнал.
         override fun disconnected(message: String?) {
-            if (!detached.get() && !message.isNullOrEmpty()) onLog("⚠️ Поток журнала ядра оборвался: $message")
+            if (!detached.get() && !message.isNullOrEmpty()) onLogRef?.invoke("⚠️ Поток журнала ядра оборвался: $message")
         }
         override fun setDefaultLogLevel(level: Int) {}
         override fun clearLogs() {}
@@ -158,7 +189,7 @@ class BoxCore(
                 val e = it.next() ?: continue
                 if (e.level > 4) continue
                 val m = e.message ?: continue
-                try { onLog(m) } catch (_: Throwable) {}
+                try { onLogRef?.invoke(m) } catch (_: Throwable) {}
             }
         }
         override fun writeStatus(message: StatusMessage?) {}
@@ -174,5 +205,67 @@ class BoxCore(
         override fun hasNext() = i < items.size
         override fun next(): String = items[i++]
         override fun len() = items.size
+    }
+
+    private class EmptyIfaces : NetworkInterfaceIterator {
+        override fun hasNext() = false
+        override fun next(): io.nekohasekai.libbox.NetworkInterface = throw NoSuchElementException()
+    }
+
+    private object DetachedDns : LocalDNSTransport {
+        override fun raw(): Boolean = false
+        override fun exchange(ctx: ExchangeContext?, message: ByteArray?) {
+            ctx?.errorCode(2)
+        }
+        override fun lookup(ctx: ExchangeContext?, network: String?, domain: String?) {
+            ctx?.errorCode(2)
+        }
+    }
+
+    private class PlatformBridge(@Volatile private var target: PlatformInterface?) : PlatformInterface {
+        fun release() { target = null }
+        override fun localDNSTransport(): LocalDNSTransport = target?.localDNSTransport() ?: DetachedDns
+        override fun usePlatformAutoDetectInterfaceControl(): Boolean = target?.usePlatformAutoDetectInterfaceControl() ?: true
+        override fun autoDetectInterfaceControl(fd: Int) { target?.autoDetectInterfaceControl(fd) }
+        override fun openTun(options: TunOptions): Int = target?.openTun(options) ?: -1
+        override fun underAppStore(): Boolean = target?.underAppStore() ?: false
+        override fun findConnectionOwner(
+            ipProtocol: Int, sourceAddress: String?, sourcePort: Int,
+            destinationAddress: String?, destinationPort: Int,
+        ): ConnectionOwner = target?.findConnectionOwner(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort)
+            ?: throw UnsupportedOperationException("detached")
+        override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+            target?.startDefaultInterfaceMonitor(listener)
+        }
+        override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+            target?.closeDefaultInterfaceMonitor(listener)
+        }
+        override fun getInterfaces(): NetworkInterfaceIterator = target?.getInterfaces() ?: EmptyIfaces()
+        override fun underNetworkExtension(): Boolean = target?.underNetworkExtension() ?: false
+        override fun includeAllNetworks(): Boolean = target?.includeAllNetworks() ?: false
+        override fun readWIFIState(): WIFIState = target?.readWIFIState() ?: WIFIState("", "")
+        override fun clearDNSCache() { target?.clearDNSCache() }
+        override fun sendNotification(notification: Notification?) { target?.sendNotification(notification) }
+        override fun cancelNotification(identifier: String?, typeID: Int) { target?.cancelNotification(identifier, typeID) }
+        override fun startNeighborMonitor(listener: NeighborUpdateListener?) { target?.startNeighborMonitor(listener) }
+        override fun closeNeighborMonitor(listener: NeighborUpdateListener?) { target?.closeNeighborMonitor(listener) }
+        override fun registerMyInterface(name: String?) { target?.registerMyInterface(name) }
+        override fun usePlatformShell(): Boolean = target?.usePlatformShell() ?: false
+        override fun checkPlatformShell() { target?.checkPlatformShell() ?: throw UnsupportedOperationException("detached") }
+        override fun openShellSession(
+            user: PlatformUser?, command: String?, environ: StringIterator?,
+            workingDir: String?, rows: Int, cols: Int,
+        ): ShellSession = target?.openShellSession(user, command, environ, workingDir, rows, cols)
+            ?: throw UnsupportedOperationException("detached")
+        override fun lookupUser(username: String?): PlatformUser =
+            target?.lookupUser(username) ?: throw UnsupportedOperationException("detached")
+        override fun lookupSFTPServer(): String =
+            target?.lookupSFTPServer() ?: throw UnsupportedOperationException("detached")
+        override fun readSystemSSHHostKey(): String =
+            target?.readSystemSSHHostKey() ?: throw UnsupportedOperationException("detached")
+        override fun tailscaleHostname(): String = target?.tailscaleHostname() ?: ""
+        override fun usePlatformBridge(): Boolean = target?.usePlatformBridge() ?: false
+        override fun createBridge(options: BridgeOptions?): BridgeSession =
+            target?.createBridge(options) ?: throw UnsupportedOperationException("detached")
     }
 }

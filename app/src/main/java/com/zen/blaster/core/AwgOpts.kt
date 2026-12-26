@@ -23,27 +23,31 @@ data class AwgOpts(
     val antiMl: Boolean = false,
     // Приложения мимо туннеля (тот же список, что у sing-box, — при
     // включённом обходе РУ).
-    val bypassApps: Set<String> = emptySet()
+    val bypassApps: Set<String> = emptySet(),
+    val includeApps: Set<String> = emptySet()
 ) {
     fun toJson(): String = JSONObject()
         .put("holdAwake", holdAwake).put("killSwitch", killSwitch)
         .put("autoReconnect", autoReconnect).put("antiMl", antiMl)
         .put("bypassApps", JSONArray(bypassApps.toList()))
+        .put("includeApps", JSONArray(includeApps.toList()))
         .toString()
 
     companion object {
-        fun of(p: Prefs) = AwgOpts(
+        fun of(p: Prefs, apps: AppRouting = AppRouting.from(p)) = AwgOpts(
             holdAwake = p.holdAwake, killSwitch = p.killSwitch,
             autoReconnect = p.autoReconnect, antiMl = p.antiMl,
-            bypassApps = if (p.geoRouting) p.splitApps() else emptySet()
+            bypassApps = apps.bypass, includeApps = apps.include
         )
 
         fun fromJson(s: String?): AwgOpts? = try {
             val o = JSONObject(s ?: return null)
             val a = o.optJSONArray("bypassApps")
+            val inc = o.optJSONArray("includeApps")
             AwgOpts(
                 holdAwake = o.optBoolean("holdAwake"), killSwitch = o.optBoolean("killSwitch"),
                 autoReconnect = o.optBoolean("autoReconnect", true), antiMl = o.optBoolean("antiMl"),
+                includeApps = (0 until (inc?.length() ?: 0)).mapNotNull { inc?.optString(it)?.ifEmpty { null } }.toSet(),
                 bypassApps = (0 until (a?.length() ?: 0)).mapNotNull { a?.optString(it)?.ifEmpty { null } }.toSet()
             )
         } catch (_: Throwable) { null }

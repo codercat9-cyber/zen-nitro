@@ -1,0 +1,6 @@
+<resources>
+    <!-- Тёмная базовая тема для splash/окна (графитовый #141218 вместо #050508). -->
+    <style name="Theme.ZenBlaster" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#141218</item>
+    </style>
+</resources>

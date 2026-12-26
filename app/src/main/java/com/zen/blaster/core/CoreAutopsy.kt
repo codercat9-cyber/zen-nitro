@@ -84,6 +84,8 @@ object CoreAutopsy {
         }
         val now = System.currentTimeMillis()
         synchronized(this) {
+            if (seen.size > 200) seen.entries.removeIf { it.value < now - 600_000L }
+            if (seen.size > 200) seen.clear()
             if ((seen[key] ?: 0L) > now - 600_000L || busy) return
             while (hour.isNotEmpty() && now - hour.first() > 3_600_000L) hour.removeFirst()
             if (hour.size >= 20) return

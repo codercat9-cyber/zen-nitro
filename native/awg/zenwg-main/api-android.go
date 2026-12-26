@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
@@ -50,13 +51,28 @@ type TunnelHandle struct {
 	uapi   net.Listener
 }
 
-var tunnelHandles map[int32]TunnelHandle
+var (
+	tunnelHandlesMu sync.RWMutex
+	tunnelHandles   map[int32]TunnelHandle
+	lastErrorMu     sync.RWMutex
+	lastError       string
+)
 
-var lastError string
+func setLastError(msg string) {
+	lastErrorMu.Lock()
+	lastError = msg
+	lastErrorMu.Unlock()
+}
+
+func getLastError() string {
+	lastErrorMu.RLock()
+	defer lastErrorMu.RUnlock()
+	return lastError
+}
 
 func init() {
 	tunnelHandles = make(map[int32]TunnelHandle)
-	signals := make(chan os.Signal)
+	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, unix.SIGUSR2)
 	go func() {
 		buf := make([]byte, os.Getpagesize())
@@ -76,7 +92,7 @@ func init() {
 
 //export awgTurnOn
 func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
-	lastError = ""
+	setLastError("")
 	tag := cstring("AmneziaWG/" + interfaceName)
 	logger := &device.Logger{
 		Verbosef: AndroidLogger{level: C.ANDROID_LOG_DEBUG, tag: tag}.Printf,
@@ -87,7 +103,7 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 	if err != nil {
 		unix.Close(int(tunFd))
 		logger.Errorf("CreateUnmonitoredTUNFromFD: %v", err)
-		lastError = fmt.Sprintf("CreateUnmonitoredTUNFromFD: %v", err)
+		setLastError(fmt.Sprintf("CreateUnmonitoredTUNFromFD: %v", err))
 		return -1
 	}
 
@@ -96,9 +112,10 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 
 	err = device.IpcSet(settings)
 	if err != nil {
-		unix.Close(int(tunFd))
+		// Владелец tunFd уже tun/device — закрываем device, без double-close fd.
+		device.Close()
 		logger.Errorf("IpcSet: %v", err)
-		lastError = fmt.Sprintf("IpcSet: %v", err)
+		setLastError(fmt.Sprintf("IpcSet: %v", err))
 		return -1
 	}
 	device.DisableSomeRoamingForBrokenMobileSemantics()
@@ -129,13 +146,18 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 	err = device.Up()
 	if err != nil {
 		logger.Errorf("Unable to bring up device: %v", err)
-		lastError = fmt.Sprintf("device up: %v", err)
-		uapiFile.Close()
+		setLastError(fmt.Sprintf("device up: %v", err))
+		if uapi != nil {
+			uapi.Close()
+		} else if uapiFile != nil {
+			uapiFile.Close()
+		}
 		device.Close()
 		return -1
 	}
 	logger.Verbosef("Device started")
 
+	tunnelHandlesMu.Lock()
 	var i int32
 	for i = 0; i < math.MaxInt32; i++ {
 		if _, exists := tunnelHandles[i]; !exists {
@@ -143,22 +165,32 @@ func awgTurnOn(interfaceName string, tunFd int32, settings string) int32 {
 		}
 	}
 	if i == math.MaxInt32 {
+		tunnelHandlesMu.Unlock()
 		logger.Errorf("Unable to find empty handle")
-		uapiFile.Close()
+		if uapi != nil {
+			uapi.Close()
+		} else if uapiFile != nil {
+			uapiFile.Close()
+		}
 		device.Close()
 		return -1
 	}
 	tunnelHandles[i] = TunnelHandle{device: device, uapi: uapi}
+	tunnelHandlesMu.Unlock()
 	return i
 }
 
 //export awgTurnOff
 func awgTurnOff(tunnelHandle int32) {
+	tunnelHandlesMu.Lock()
 	handle, ok := tunnelHandles[tunnelHandle]
+	if ok {
+		delete(tunnelHandles, tunnelHandle)
+	}
+	tunnelHandlesMu.Unlock()
 	if !ok {
 		return
 	}
-	delete(tunnelHandles, tunnelHandle)
 	if handle.uapi != nil {
 		handle.uapi.Close()
 	}
@@ -172,12 +204,14 @@ func awgTurnOff(tunnelHandle int32) {
 // фильтра, который держится за старую пятёрку адресов и портов. Новые
 // сокеты Java обязана снова защитить (awgGetSocketV4/V6 → protect).
 func awgRebind(tunnelHandle int32) int32 {
+	tunnelHandlesMu.RLock()
 	handle, ok := tunnelHandles[tunnelHandle]
+	tunnelHandlesMu.RUnlock()
 	if !ok {
 		return -1
 	}
 	if err := handle.device.IpcSet("listen_port=0\n"); err != nil {
-		lastError = fmt.Sprintf("rebind: %v", err)
+		setLastError(fmt.Sprintf("rebind: %v", err))
 		return -1
 	}
 	return 0
@@ -185,7 +219,9 @@ func awgRebind(tunnelHandle int32) int32 {
 
 //export awgGetSocketV4
 func awgGetSocketV4(tunnelHandle int32) int32 {
+	tunnelHandlesMu.RLock()
 	handle, ok := tunnelHandles[tunnelHandle]
+	tunnelHandlesMu.RUnlock()
 	if !ok {
 		return -1
 	}
@@ -202,7 +238,9 @@ func awgGetSocketV4(tunnelHandle int32) int32 {
 
 //export awgGetSocketV6
 func awgGetSocketV6(tunnelHandle int32) int32 {
+	tunnelHandlesMu.RLock()
 	handle, ok := tunnelHandles[tunnelHandle]
+	tunnelHandlesMu.RUnlock()
 	if !ok {
 		return -1
 	}
@@ -219,7 +257,9 @@ func awgGetSocketV6(tunnelHandle int32) int32 {
 
 //export awgGetConfig
 func awgGetConfig(tunnelHandle int32) *C.char {
+	tunnelHandlesMu.RLock()
 	handle, ok := tunnelHandles[tunnelHandle]
+	tunnelHandlesMu.RUnlock()
 	if !ok {
 		return nil
 	}
@@ -250,7 +290,7 @@ func awgVersion() *C.char {
 
 //export awgLastError
 func awgLastError() *C.char {
-	return C.CString(lastError)
+	return C.CString(getLastError())
 }
 
 func main() {}

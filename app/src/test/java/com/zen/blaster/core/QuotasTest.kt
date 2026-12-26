@@ -15,7 +15,7 @@ class QuotasTest {
         assertEquals(5368709120L, q.used)
         assertEquals(45L * 1073741824, q.left)
         assertEquals(34, q.daysLeft())
-        assertTrue(Quotas.text(q).startsWith("💾 45,0 из 50,0 ГБ · 📅 ещё 34 дн."))
+        assertTrue(Quotas.text(q).startsWith("45,0 из 50,0 ГБ · ещё 34 дн."))
         assertEquals(0, Quotas.level(q))
         assertNull(Quotas.parse("upload=0; download=0; total=0; expire=0"))
         assertNull(Quotas.parse(null))

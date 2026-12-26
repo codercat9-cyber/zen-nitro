@@ -64,9 +64,40 @@ object Hunt {
 
     private fun stamp() = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.US).format(java.util.Date())
 
-    fun event(ctx: Context, s: String) {
-        events(ctx).appendText("${stamp()} $s\n")
-        val f = events(ctx); if (f.length() > 400_000) f.writeText(f.readLines().takeLast(1500).joinToString("\n") + "\n")
+    private const val MAX_JOURNAL_BYTES = 1_500_000L
+    private const val KEEP_JOURNAL_LINES = 500
+    private val fileLock = Any()
+
+    internal fun tailLines(f: File, maxLines: Int, maxBytes: Long = 256 * 1024): List<String> {
+        if (!f.isFile || f.length() == 0L) return emptyList()
+        return java.io.RandomAccessFile(f, "r").use { raf ->
+            val len = raf.length()
+            val start = (len - maxBytes).coerceAtLeast(0L)
+            raf.seek(start)
+            val bytes = ByteArray((len - start).toInt())
+            raf.readFully(bytes)
+            val text = String(bytes, Charsets.UTF_8)
+            val lines = text.lines()
+            val clean = if (start > 0L && lines.isNotEmpty()) lines.drop(1) else lines
+            clean.filter { it.isNotEmpty() }.takeLast(maxLines)
+        }
+    }
+
+    private fun trimAtomic(f: File, maxBytes: Long, keepLines: Int) {
+        if (!f.isFile || f.length() <= maxBytes) return
+        val kept = tailLines(f, keepLines, maxBytes)
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(kept.joinToString("\n") + if (kept.isNotEmpty()) "\n" else "", Charsets.UTF_8)
+        if (!tmp.renameTo(f)) {
+            f.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    fun event(ctx: Context, s: String) = synchronized(fileLock) {
+        val f = events(ctx)
+        f.appendText("${stamp()} $s\n")
+        trimAtomic(f, 400_000L, 1500)
     }
 
     // Один круг. Возвращает строки для экрана.
@@ -112,7 +143,11 @@ object Hunt {
         }
         r.put("res", res)
         diff(ctx, r, out)
-        journal(ctx).appendText(r.toString() + "\n")
+        synchronized(fileLock) {
+            val jf = journal(ctx)
+            jf.appendText(r.toString() + "\n")
+            trimAtomic(jf, MAX_JOURNAL_BYTES, KEEP_JOURNAL_LINES)
+        }
         return out
     }
 
@@ -138,7 +173,10 @@ object Hunt {
             if (x.optString("out") == "FREEZE") event(ctx, "🧊 заморозка: $k ${x.optString("note")}")
             if (x.optBoolean("twice")) event(ctx, "🪤 два ответа DNS: $k — подложенный ответ")
         }
-        val prev = try { journal(ctx).takeIf { it.exists() }?.readLines()?.lastOrNull()?.let { JSONObject(it) } } catch (_: Throwable) { null }
+        val prev = try {
+            synchronized(fileLock) { tailLines(journal(ctx), 1, 64 * 1024).lastOrNull() }
+                ?.let { JSONObject(it) }
+        } catch (_: Throwable) { null }
         val pr = prev?.optJSONObject("res") ?: return
         if (prev.optBoolean("vpn")) return
         for (k in res.keys()) {

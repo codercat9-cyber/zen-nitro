@@ -39,17 +39,34 @@ object LocalProbe {
     // Через HTTP-прокси того же входа, а не SOCKS: у SOCKS в Java пароль
     // передать толком нечем, а HTTP-прокси берёт его заголовком. OkHttp
     // спрашивает proxyAuthenticator заранее, ещё до CONNECT для https.
-    fun through(): okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder()
-        .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP,
-            java.net.InetSocketAddress("127.0.0.1", port)))
-        .proxyAuthenticator { _, resp ->
-            if (user.isEmpty() || resp.request.header("Proxy-Authorization") != null) null
-            else resp.request.newBuilder()
-                .header("Proxy-Authorization", okhttp3.Credentials.basic(user, pass)).build()
-        }
-        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
+    private val baseDirect: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+    @Volatile private var cachedThroughPort = -1
+    @Volatile private var cachedThrough: okhttp3.OkHttpClient? = null
+
+    fun through(): okhttp3.OkHttpClient {
+        val p = port
+        cachedThrough?.let { if (cachedThroughPort == p) return it }
+        val c = baseDirect.newBuilder()
+            .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP,
+                java.net.InetSocketAddress("127.0.0.1", p)))
+            .proxyAuthenticator { _, resp ->
+                if (user.isEmpty() || resp.request.header("Proxy-Authorization") != null) null
+                else resp.request.newBuilder()
+                    .header("Proxy-Authorization", okhttp3.Credentials.basic(user, pass)).build()
+            }
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        cachedThroughPort = p
+        cachedThrough = c
+        return c
+    }
 
     // Клиент, идущий НАПРЯМУЮ, мимо туннеля. Нужен для сравнения: именно так
     // выглядит телефон, если защита отвалится.
@@ -77,11 +94,7 @@ object LocalProbe {
         } catch (_: Exception) { total to (total > 0) }
     }
 
-    private fun direct(): okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder()
-        .proxy(java.net.Proxy.NO_PROXY)
-        .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
+    private fun direct(): okhttp3.OkHttpClient = baseDirect
 
     // ПУСКАЮТ ЛИ НЕЙРОСЕТИ С ЭТОГО ВЫХОДА.
     //
@@ -227,8 +240,8 @@ object LocalProbe {
 
     // Спрашиваем у нескольких служб по очереди: одна может лежать или быть
     // заблокированной, и делать по ней вывод о туннеле нельзя.
+    // Только HTTPS: cleartext http://ip-api.com запрещён network_security_config.xml.
     private val ASK = listOf(
-        "http://ip-api.com/json/?fields=query,country,city,isp",
         "https://ipwho.is/",
         "https://ifconfig.co/json"
     )
@@ -247,12 +260,13 @@ object LocalProbe {
                 val o = org.json.JSONObject(body)
                 val ip = o.optString("query", o.optString("ip"))
                 if (ip.isEmpty()) continue
+                val connIsp = o.optJSONObject("connection")?.optString("isp").orEmpty()
                 return Where(
                     ip = ip,
                     country = o.optString("country", o.optString("country_name")),
                     city = o.optString("city"),
-                    isp = o.optString("isp", o.optString("connection.isp",
-                        o.optString("asn_org", o.optString("org"))))
+                    isp = o.optString("isp").ifEmpty { connIsp }
+                        .ifEmpty { o.optString("asn_org").ifEmpty { o.optString("org") } }
                 )
             } catch (_: Throwable) { /* пробуем следующую */ }
         }

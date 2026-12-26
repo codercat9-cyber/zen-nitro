@@ -107,7 +107,7 @@ object DnsCacheManager {
         val operatorChecked: Int    // сколько удалось спросить у оператора
     )
 
-    fun checkHealth(): Report {
+    fun checkHealth(checkOperator: Boolean = true): Report {
         // Спрашиваем мимо кеша: из него ответы были бы мгновенными и ничего
         // бы не доказали. Но сам кеш не трогаем — проверка теперь ходит и
         // автоматически, после подъёма, и стирать адреса нод ей незачем.
@@ -117,7 +117,7 @@ object DnsCacheManager {
 
         var lies = 0
         var checked = 0
-        val net = Resolver.physical()
+        val net = if (checkOperator) Resolver.physical() else null
         if (net != null) for (host in BLOCKED) {
             val real = Resolver.resolveFresh(host) ?: continue    // сравнить не с чем
             checked++

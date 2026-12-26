@@ -14,11 +14,6 @@ class TransferActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val json = intent?.getStringExtra(com.zen.blaster.core.Transfer.EXTRA)
-        if (!json.isNullOrEmpty()) {
-            runCatching {
-                java.io.File(getExternalFilesDir(null), "zen_transfer_backup.json").writeText(json, Charsets.UTF_8)
-            }
-        }
         val msg = if (json.isNullOrEmpty()) "Перенос: пустой пакет" else try {
             val (s, a) = com.zen.blaster.core.Transfer.import(this, json)
             "Перенесено: подписок $s, профилей Amnezia $a"

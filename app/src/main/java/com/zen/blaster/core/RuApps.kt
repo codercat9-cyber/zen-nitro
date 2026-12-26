@@ -87,6 +87,28 @@ object RuApps {
     fun isRu(pkg: String): Boolean =
         pkg.startsWith("ru.") || pkg in KNOWN
 
+    // Display hint only. This table never changes suggested or selected routes.
+    private val publisherRegions = mapOf(
+        "com.google." to "🇺🇸 США", "com.microsoft." to "🇺🇸 США",
+        "com.facebook." to "🇺🇸 США", "com.instagram." to "🇺🇸 США",
+        "com.amazon." to "🇺🇸 США", "org.mozilla." to "🇺🇸 США",
+        "com.miui." to "🇨🇳 Китай", "com.xiaomi." to "🇨🇳 Китай",
+        "com.huawei." to "🇨🇳 Китай", "com.tencent." to "🇨🇳 Китай",
+        "com.samsung." to "🇰🇷 Южная Корея", "com.samsungapps." to "🇰🇷 Южная Корея",
+        "com.sonymobile." to "🇯🇵 Япония", "com.sony." to "🇯🇵 Япония",
+        "ch.protonvpn." to "🇨🇭 Швейцария", "ch.protonmail." to "🇨🇭 Швейцария",
+        "com.spotify." to "🇸🇪 Швеция", "com.opera." to "🇳🇴 Норвегия",
+        "com.yandex." to "🇷🇺 Россия", "com.vk." to "🇷🇺 Россия",
+    )
+
+    fun origin(pkg: String): String = when {
+        isRu(pkg) -> "🇷🇺 Россия"
+        pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" || pkg == "com.android.chrome" ||
+            pkg == "com.android.vending" -> "🇺🇸 США"
+        pkg == "org.telegram.messenger" || pkg == "org.telegram.messenger.web" -> "🇦🇪 ОАЭ"
+        else -> publisherRegions.entries.firstOrNull { pkg.startsWith(it.key) }?.value ?: "🌐"
+    }
+
     // Что предложить при первом нажатии «выбрать все российские».
     fun suggest(ctx: Context): Set<String> =
         installed(ctx).filter { it.ru }.map { it.pkg }.toSet()

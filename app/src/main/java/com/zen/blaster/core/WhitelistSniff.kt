@@ -72,8 +72,10 @@ object WhitelistSniff {
     // опрос раз за разом выдавал «сети нет вовсе»: он стучался в собственный
     // упавший туннель. Имя разрешаем тоже через сеть оператора.
     private fun reach(host: String, port: Int, timeoutMs: Int = 3500): Boolean = try {
-        val addr = Resolver.physical()?.let { n -> try { n.getAllByName(host).first() } catch (_: Exception) { null } }
-            ?: Bypass.dns.lookup(host).first()
+        // Сначала шифрованный DoH (не светим имена зондов оператору открыто).
+        val addr = (try { Bypass.dns.lookup(host).firstOrNull() } catch (_: Throwable) { null })
+            ?: Resolver.physical()?.let { n -> try { n.getAllByName(host).firstOrNull() } catch (_: Exception) { null } }
+            ?: return false
         val sock = Bypass.socket()
         sock.use { s ->
             s.connect(InetSocketAddress(addr, port), timeoutMs)

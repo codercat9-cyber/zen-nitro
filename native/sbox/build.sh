@@ -11,7 +11,7 @@
 #     которая одна тянула 210 пакетов (61 → 50 МБ на ABI);
 #   • три ABI, что везёт Zen; API 24 = minSdk.
 set -euo pipefail
-VER=v1.14.10
+VER=v1.14.11
 VER=${ZEN_SBOX_VERSION:-$VER}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ZEN=$(cd "$HERE/../.." && pwd)

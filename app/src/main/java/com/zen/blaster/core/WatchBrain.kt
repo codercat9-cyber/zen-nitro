@@ -113,6 +113,7 @@ object WatchBrain {
         if (asleep) { asleep = false; Blackbox.note("🧠 канал ожил — мозг сторожа снова в деле") }
     }
 
+    @Synchronized
     private fun settle(p: Prefs, ok: Boolean) {
         val (pick, _) = pending ?: return
         pending = null
@@ -123,6 +124,7 @@ object WatchBrain {
         }
     }
 
+    @Synchronized
     fun record(p: Prefs, ctx: String, a: Act, ok: Boolean) {
         val st = load(p); record(st, ctx, a, ok); p.brainStats = st.toString()
     }
@@ -132,6 +134,7 @@ object WatchBrain {
         o.put(a.name, JSONArray().put(s + (if (ok) 1 else 0)).put(n + 1))
     }
 
+    @Synchronized
     fun forget(p: Prefs) { p.brainStats = "{}"; pending = null; waits = 0; misses = 0; asleep = false }
 
     // Для терминала и настроек: что мозг знает.

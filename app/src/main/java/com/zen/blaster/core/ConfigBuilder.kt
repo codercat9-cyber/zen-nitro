@@ -145,6 +145,7 @@ object ConfigBuilder {
     @Volatile var userBlock: List<String> = emptyList()
     @Volatile var userProxy: List<String> = emptyList()
     @Volatile var userDirect: List<String> = emptyList()
+    @Volatile var structuredRules: List<RouteRule> = emptyList()
 
     // Строка списка — домен (по суффиксу) или адрес/подсеть.
     private val CIDR = Regex("^[0-9a-fA-F:.]+(/[0-9]{1,3})?$")
@@ -183,6 +184,7 @@ object ConfigBuilder {
         hyUp: Int = 0,              // Hysteria2: заявленная скорость отдачи
         slowLink: Boolean = false,  // узкий мобильный канал: E / H / H+
         bypassApps: Set<String> = emptySet(), // приложения мимо туннеля
+        includeApps: Set<String> = emptySet(), // режим белого списка (взаимоисключающ с exclude_package)
         lanProxy: Boolean = false,  // пускать в прокси из локальной сети (раздача на ПК)
         lanUser: String = "",       // имя для входа в этот прокси
         lanPass: String = "",       // пароль; пусто = вход без пароля
@@ -251,9 +253,18 @@ object ConfigBuilder {
                 .put("server", "127.0.0.1").put("server_port", 10809)
                 .put("inet4_bind_address", "127.0.0.1"))
         } else if (useVpn) {
-            outbounds.put(buildOutbound(n!!, ds, chainViaDpi = chainViaDpi, armor = armor, fp = fp,
+            val built = buildOutbound(n!!, ds, chainViaDpi = chainViaDpi, armor = armor, fp = fp,
                 frontDomain = frontDomain, hyDown = hyDown, hyUp = hyUp,
-                slowLink = slowLink))
+                slowLink = slowLink)
+            if (n.type == "Shadowsocks" && n.shadowTlsVersion in 1..3 && n.shadowTlsHost.isNotEmpty()) {
+                val stTag = "shadowtls-wrap"
+                built.put("detour", stTag)
+                built.remove("server"); built.remove("server_port")
+                outbounds.put(built)
+                outbounds.put(buildShadowTlsWrap(n, stTag, ds, chainViaDpi, armor, fp))
+            } else {
+                outbounds.put(built)
+            }
         }
         // ИИ-выход: свои выходы ai-1..ai-3 и селектор над ними. Только в режиме
         // aiRoute == "auto". Без режима AI_MODE в них не идёт ничего.
@@ -266,7 +277,7 @@ object ConfigBuilder {
             val needPq = a.pqv.isNotEmpty() || NodeConfig.traitKey(a) in aiPqKeys
             if (needPq) aiPqSet += tag
             outbounds.put(buildOutbound(a, ds, chainViaDpi = false, armor = armor, fp = fp,
-                slowLink = slowLink, aiExit = true, forcePq = needPq).put("tag", tag))
+                slowLink = slowLink, forcePq = needPq).put("tag", tag))
         }
         LightHello.pqTags = aiPqSet
         if (ai.isNotEmpty()) outbounds.put(JSONObject()
@@ -293,13 +304,21 @@ object ConfigBuilder {
         val rules = JSONArray()
             .put(JSONObject().put("action", "sniff"))
             .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+        // Свой список «Блокировать» — первым, даже раньше ip_is_private и Google/IPv6.
+        val hasStructured = structuredRules.isNotEmpty()
+        if (!hasStructured) {
+            userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
+        } else {
+            structuredRules.filter { it.action == "reject" }.mapNotNull { it.toSingBoxRule() }.forEach { rules.put(it) }
+        }
         // Фрагментацию TLS обеспечивает ByeDPI (DPI-щит), поэтому
         // здесь её не дублируем.
-            .put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
-        // Свои списки: блок → через туннель → напрямую (как «Блок → Прокси →
-        // Напрямую» у INCY). Блок — первым, раньше даже Google через IPv6:
-        // что человек запретил, не открывается ни в каком режиме.
-        userRule(userBlock)?.let { rules.put(it.put("action", "reject")) }
+        rules.put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
+        // Через туннель — раньше aiRoute=direct и обхода РУ: человек сказал явно.
+        if (useVpn && !hasStructured) userRule(userProxy)?.let { rules.put(it.put("outbound", finalTag)) }
+        if (hasStructured) {
+            structuredRules.filter { it.action != "reject" }.mapNotNull { it.toSingBoxRule() }.forEach { rules.put(it) }
+        }
         // Явный выбор маршрута ИИ/Gemini (как в Karing): напрямую мимо туннеля.
         if (useVpn && !proxyMode && aiRoute == "direct")
             rules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE)).put("outbound", "direct"))
@@ -332,9 +351,6 @@ object ConfigBuilder {
         // unreachable» и «i/o timeout» до адресов Google. Адреса IPv6
         // приложения берут мимо нашего DNS (свой DoH, частный DNS системы).
         // Отказ сразу (RST / ICMP unreachable) — и они без паузы идут по IPv4.
-        // Защищаем DoT (TCP/853) через туннель: защита от перехвата/блокировки DNS.
-        if (useVpn && !proxyMode)
-            rules.put(JSONObject().put("network", "tcp").put("port", 853).put("outbound", finalTag))
         if (ds == "ipv4_only")
             rules.put(JSONObject().put("ip_version", 6).put("action", "reject"))
         // ИИ-выход (режим AI_MODE): нейросети Google — через ноду, которую Google
@@ -343,20 +359,17 @@ object ConfigBuilder {
         if (ai.isNotEmpty()) rules.put(JSONObject().put("clash_mode", AI_MODE)
             .put("domain_suffix", JSONArray(AI_GOOGLE)).put("outbound", AI_EXIT)
             .also { if (blockQuic && ai.any { !it.quic() }) it.put("network", "tcp") })
-        // Через туннель — раньше обхода РУ: человек сказал явно.
-        if (useVpn) userRule(userProxy)?.let { rules.put(it.put("outbound", finalTag)) }
-        userRule(userDirect)?.let { rules.put(it.put("outbound", "direct")) }
-        // РАНЬШЕ РУ-домены уходили мимо туннеля ВСЕГДА, даже с выключенной
-        // гео-маршрутизацией — из-за этого сайты видели настоящий IP и страну.
-        // Теперь это делается только по явному согласию (переключатель в
-        // настройках), иначе весь трафик идёт в туннель без исключений.
-        if (geoRouting)
-            rules.put(JSONObject().put("domain_suffix", JSONArray(RU)).put("outbound", "direct"))
-
+        if (!hasStructured) userRule(userDirect)?.let { rules.put(it.put("outbound", "direct")) }
+        // Защищаем DoT (TCP/853) и DoQ (UDP/853) через туннель, не перебивая userDirect.
+        if (useVpn && !proxyMode) {
+            rules.put(JSONObject().put("network", "tcp").put("port", 853).put("outbound", finalTag))
+            rules.put(JSONObject().put("network", "udp").put("port", 853).put("outbound", finalTag))
+        }
         // Гео-правила — ТОЛЬКО из локальных файлов (лежат в assets, распакованы в filesDir).
         // Удалённая загрузка на старте вешала ядро: DNS query loopback / context canceled,
         // потому что чтобы скачать через прокси, нужен DNS, а DNS идёт через прокси.
         val ruleSet = JSONArray()
+        var ruRuleSet = emptyList<String>()
         if ((geoRouting || adBlock) && geoDir != null) {
             val have = mutableListOf<String>()
             for (tag in listOf("geosite-ru", "geoip-ru", "geosite-ads")) {
@@ -366,12 +379,19 @@ object ConfigBuilder {
                 ruleSet.put(JSONObject().put("type", "local").put("tag", tag)
                     .put("format", "binary").put("path", f.absolutePath))
             }
-            val ru = have.filter { it == "geosite-ru" || it == "geoip-ru" }
-            if (geoRouting && ru.isNotEmpty())
-                rules.put(JSONObject().put("rule_set", JSONArray(ru)).put("outbound", "direct"))
+            ruRuleSet = have.filter { it == "geosite-ru" || it == "geoip-ru" }
+            // Блок рекламы ставим раньше RU-обхода, иначе реклама на РУ-сайтах не режется.
             if (adBlock && have.contains("geosite-ads"))
                 rules.put(JSONObject().put("rule_set", JSONArray().put("geosite-ads")).put("action", "reject"))
         }
+        // РАНЬШЕ РУ-домены уходили мимо туннеля ВСЕГДА, даже с выключенной
+        // гео-маршрутизацией — из-за этого сайты видели настоящий IP и страну.
+        // Теперь это делается только по явному согласию (переключатель в
+        // настройках), иначе весь трафик идёт в туннель без исключений.
+        if (geoRouting)
+            rules.put(JSONObject().put("domain_suffix", JSONArray(RU)).put("outbound", "direct"))
+        if (geoRouting && ruRuleSet.isNotEmpty())
+            rules.put(JSONObject().put("rule_set", JSONArray(ruRuleSet)).put("outbound", "direct"))
 
         // QUIC — ОТКАЗ СРАЗУ, ЕСЛИ НОДА НА TCP.
         //
@@ -432,12 +452,14 @@ object ConfigBuilder {
         // Видит он при этом ровно то, что и так видно: эти сайты открываются
         // напрямую, без туннеля.
         // Свой «Блокировать» — отбиваем уже на DNS: приложение не ждёт соединения.
-        userRule(userBlock)?.optJSONArray("domain_suffix")?.let {
-            dnsRules.put(JSONObject().put("domain_suffix", it).put("action", "reject")) }
-        // Свой «Через туннель» — и имя спрашиваем через туннель, даже если это .ru:
-        // человек просил, чтобы оператор об этом сайте не знал.
-        if (useVpn) userRule(userProxy)?.optJSONArray("domain_suffix")?.let {
-            dnsRules.put(JSONObject().put("domain_suffix", it).put("server", "remote-dns")) }
+        if (hasStructured) {
+            structuredRules.mapNotNull { it.toSingBoxDnsRule() }.forEach { dnsRules.put(it) }
+        } else {
+            userRule(userBlock)?.optJSONArray("domain_suffix")?.let {
+                dnsRules.put(JSONObject().put("domain_suffix", it).put("action", "reject")) }
+            if (useVpn) userRule(userProxy)?.optJSONArray("domain_suffix")?.let {
+                dnsRules.put(JSONObject().put("domain_suffix", it).put("server", "remote-dns")) }
+        }
         // Что идёт МИМО туннеля, то и разрешаем мимо него — Яндексом напрямую.
         // Иначе имя разрешал DNS за туннелем (выход за границей) и отдавал
         // заграничный узел CDN, а соединение потом шло к нему из России
@@ -504,7 +526,7 @@ object ConfigBuilder {
             if (aiRoute == "auto") dnsRules.put(JSONObject().put("clash_mode", GOOGLE6_MODE)
                 .put("domain_suffix", JSONArray(GOOGLE)).put("query_type", JSONArray().put("A"))
                 .put("server", "fakeip").put("rewrite_ttl", 1))
-            if (ai.isNotEmpty() || aiRoute == "fakeip") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
+            if ((ai.isNotEmpty() && useFakeIp) || aiRoute == "fakeip") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
                 .put("query_type", JSONArray().put("A"))
                 .put("server", "fakeip").put("rewrite_ttl", 1))
             if (aiRoute == "direct") dnsRules.put(JSONObject().put("domain_suffix", JSONArray(AI_GOOGLE))
@@ -573,35 +595,29 @@ object ConfigBuilder {
         // и настоящую активную сеть, будто клиент выключен. Список и SELF_PKG
         // ОБЪЕДИНЯЕМ — раньше здесь стояла перезапись, и включённый DPI-щит
         // молча выкинул бы весь пользовательский выбор.
+        val allowList = includeApps.filter { it != SELF_PKG && it != TRAP_PKG }.toSet()
         val exclude = LinkedHashSet<String>()
-        if (dpiEnabled || viaXray) exclude.add(SELF_PKG)
-        exclude.addAll(bypassApps)
-        exclude.add(TRAP_PKG)
-        if (exclude.isNotEmpty()) {
+        if (allowList.isNotEmpty()) {
             val arr = JSONArray()
-            exclude.forEach { arr.put(it) }
-            tun.put("exclude_package", arr)
+            allowList.forEach { arr.put(it) }
+            tun.put("include_package", arr)
+        } else {
+            if (dpiEnabled || viaXray) exclude.add(SELF_PKG)
+            exclude.addAll(bypassApps)
+            exclude.add(TRAP_PKG)
+            if (exclude.isNotEmpty()) {
+                val arr = JSONArray()
+                exclude.forEach { arr.put(it) }
+                tun.put("exclude_package", arr)
+            }
         }
-        // СТЕК gvisor, КОГДА НАС САМИХ НЕТ В ТУННЕЛЕ.
-        //
-        // Стек «system» принимает TCP приложений сокетом НАШЕГО процесса на
-        // адресе туннеля, и ответы этого сокета маршрутизируются по правилам
-        // нашего UID. Вывели себя из туннеля (Xray, ByeDPI) — ответы уходят
-        // мимо tun, и рукопожатие TCP не собирается: DNS (перехват пакетов)
-        // работает, «канал живой» (замер идёт из самого ядра), а приложения
-        // по TCP не соединяются вовсе. 10.11.2026, Xiaomi, Tele2, Reality
-        // Пантеры и XHTTP Sirius через Xray: curl 2 МБ — 0 байт за 25 с,
-        // time_connect 0, в sing-box ни одного входящего TCP; через Hysteria
-        // (своё ядро, мы в туннеле) — 690 КБ/с. С 3.7.7 через Xray пошли все
-        // VLESS — отсюда «сегодня умерли все VLESS и Reality». gvisor держит
-        // TCP внутри sing-box, наш UID в этом не участвует (у INCY так же:
-        // TCP собирает HEV в пространстве пользователя).
+        val selfExcluded = (allowList.isNotEmpty()) || (SELF_PKG in exclude)
         when (tunStack) {
             // system и mixed принимают TCP нашим сокетом — когда мы вне туннеля
             // (Xray, ByeDPI), так TCP не идёт вовсе (см. выше). Там — всегда gvisor.
             "gvisor" -> tun.put("stack", "gvisor")
-            "system", "mixed" -> tun.put("stack", if (SELF_PKG in exclude) "gvisor" else tunStack)
-            else -> if (SELF_PKG in exclude) tun.put("stack", "gvisor")
+            "system", "mixed" -> tun.put("stack", if (selfExcluded) "gvisor" else tunStack)
+            else -> if (selfExcluded) tun.put("stack", "gvisor")
         }
 
         // ---- входы ----
@@ -630,8 +646,12 @@ object ConfigBuilder {
         // все приложения телефона, и без пароля любое узнает через него адрес
         // выхода. Один вход на порт — раздача на ПК покрывает и локальный.
         // Без своего пароля — как раньше: пароль раздачи, если он есть.
-        val (pu, pp) = if (lanProxy || localPass.isEmpty()) lanUser.ifEmpty { "zen" } to lanPass
+        val (pu, pp) = if (lanProxy) lanUser.ifEmpty { "zen" } to lanPass
                        else localUser to localPass
+        if (lanProxy && pp.isEmpty()) {
+            // Запрещаем открытый ретранслятор 0.0.0.0 без пароля.
+            throw IllegalArgumentException("Раздача на компьютер требует непустой пароль (lanPass)")
+        }
         if (pp.isNotEmpty())
             mixed.put("users", JSONArray().put(JSONObject().put("username", pu).put("password", pp)))
 
@@ -671,8 +691,7 @@ object ConfigBuilder {
                     .put("enabled", true).put("path", "fakeip.db").put("store_fakeip", true)) })
     }
 
-    private fun isIpLiteral(s: String): Boolean =
-        s.isNotEmpty() && (s[0].isDigit() || s.contains(':'))
+    private fun isIpLiteral(s: String): Boolean = Resolver.isIpLiteral(s)
 
     // ---------------------------------------------------- БЕЛЫЕ СПИСКИ
     //
@@ -706,10 +725,120 @@ object ConfigBuilder {
     //   • никакой цепочки через ByeDPI: он корёжит то самое приветствие,
     //     которое мы старательно делаем похожим на обычный сайт;
     //   • проверка имени в сертификате снята — иначе подменённое имя не пройдёт.
-    private fun hardenTls(tls: JSONObject) {
+    private fun hardenTls(tls: JSONObject, allowInsecure: Boolean) {
         tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", "chrome"))
         tls.put("alpn", JSONArray().put("h2").put("http/1.1"))
-        tls.put("insecure", true)
+        if (allowInsecure) tls.put("insecure", true)
+    }
+
+    private fun applyEch(tls: JSONObject, n: Node) {
+        val cfg = n.echConfig.trim()
+        val q = n.echQueryServer.trim()
+        if (cfg.isEmpty() && q.isEmpty()) return
+        val ech = JSONObject().put("enabled", true)
+        if (cfg.isNotEmpty()) {
+            val lines = if (cfg.contains("BEGIN ECH CONFIGS")) cfg.lines()
+                else listOf("-----BEGIN ECH CONFIGS-----", cfg, "-----END ECH CONFIGS-----")
+            ech.put("config", JSONArray(lines))
+        } else {
+            ech.put("query_server_name", q)
+        }
+        tls.put("ech", ech)
+    }
+
+    private fun buildShadowTlsWrap(
+        n: Node,
+        tag: String,
+        ds: String,
+        chainViaDpi: Boolean,
+        armor: Boolean,
+        fp: String,
+    ): JSONObject {
+        val ver = n.shadowTlsVersion.coerceIn(1, 3)
+        val useFp = if (armor && fp.isNotEmpty()) fp else n.fp.ifEmpty { "edge" }
+        val o = JSONObject()
+            .put("type", "shadowtls")
+            .put("tag", tag)
+            .put("server", n.addr)
+            .put("server_port", n.port)
+            .put("version", ver)
+            .put("domain_resolver", JSONObject().put("server", SingBoxCompat.BOOT).put("strategy", ds))
+            .put("tls", JSONObject()
+                .put("enabled", true)
+                .put("server_name", n.shadowTlsHost)
+                .put("utls", JSONObject().put("enabled", true).put("fingerprint", useFp)))
+        if (ver >= 2 && n.shadowTlsPassword.isNotEmpty()) o.put("password", n.shadowTlsPassword)
+        if (chainViaDpi && !n.wl) o.put("detour", "dpi-socks")
+        return o
+    }
+
+    internal fun buildOutboundPublic(
+        n: Node,
+        ds: String,
+        chainViaDpi: Boolean,
+        armor: Boolean,
+        fp: String,
+    ): JSONObject = buildOutbound(n, ds, chainViaDpi, armor, fp)
+
+    fun buildChain(
+        chain: ChainProfile,
+        nodesByKey: Map<String, Node>,
+        geoRouting: Boolean,
+        ipv6: Boolean,
+        geoDir: String? = null,
+        armor: Boolean = true,
+        dpiEnabled: Boolean = false,
+        chainViaDpi: Boolean = false,
+        dohUrl: String = "https://1.1.1.1/dns-query",
+        directDohUrl: String = "https://9.9.9.9/dns-query",
+        apps: AppRouting = AppRouting(),
+        baseConfig: JSONObject? = null,
+    ): JSONObject {
+        val check = Chains.validate(chain, nodesByKey)
+        require(check.ok) { check.error }
+        val base = baseConfig ?: build(check.hops.last(), geoRouting, ipv6, true, dpiEnabled, geoDir, armor,
+            bypassApps = apps.bypass, includeApps = apps.include, dohUrl = dohUrl, directDohUrl = directDohUrl, chainViaDpi = false)
+        val ds = if (ipv6) "prefer_ipv4" else "ipv4_only"
+        val fp = if (armor) pickFingerprint() else ""
+        val chainOuts = Chains.buildOutbounds(check.hops, ds, chainViaDpi && dpiEnabled, armor, fp) { n, d, dpi, a, f ->
+            buildOutbound(n, d, dpi, a, f)
+        }
+        val oldOuts = base.getJSONArray("outbounds")
+        for (i in 0 until oldOuts.length()) {
+            val o = oldOuts.getJSONObject(i)
+            if (o.optString("tag") != "proxy") chainOuts.put(o)
+        }
+        base.put("outbounds", chainOuts)
+        return base
+    }
+
+    fun buildAutoSelector(
+        profile: AutoSelectorProfile,
+        members: List<Node>,
+        geoRouting: Boolean,
+        ipv6: Boolean,
+        geoDir: String? = null,
+        armor: Boolean = true,
+        dohUrl: String = "https://1.1.1.1/dns-query",
+        directDohUrl: String = "https://9.9.9.9/dns-query",
+        apps: AppRouting = AppRouting(),
+        baseConfig: JSONObject? = null,
+    ): JSONObject {
+        require(members.isNotEmpty()) { "AutoSelector «${profile.name}»: нет подходящих узлов" }
+        val base = baseConfig ?: build(members.first(), geoRouting, ipv6, true, false, geoDir, armor,
+            bypassApps = apps.bypass, includeApps = apps.include, dohUrl = dohUrl, directDohUrl = directDohUrl)
+        val ds = if (ipv6) "prefer_ipv4" else "ipv4_only"
+        val fp = if (armor) pickFingerprint() else ""
+        val selOuts = AutoSelector.buildOutbounds(profile, members, ds, armor, fp) { n, d, dpi, a, f ->
+            buildOutbound(n, d, dpi, a, f)
+        }
+        val oldOuts = base.getJSONArray("outbounds")
+        for (i in 0 until oldOuts.length()) {
+            val o = oldOuts.getJSONObject(i)
+            if (o.optString("tag") != "proxy") selOuts.put(o)
+        }
+        base.put("outbounds", selOuts)
+        return base
     }
 
     private fun buildOutbound(n: Node, ds: String, chainViaDpi: Boolean,
@@ -717,7 +846,6 @@ object ConfigBuilder {
                               frontDomain: String = "",
                               hyDown: Int = 0, hyUp: Int = 0,
                               slowLink: Boolean = false,
-                              aiExit: Boolean = false,
                               forcePq: Boolean = false): JSONObject {
         val out = JSONObject().put("tag", "proxy").put("server", n.addr).put("server_port", n.port)
         // KEEPALIVE ДО СЕРВЕРА: 30 с простоя, дальше каждые 15 с. У sing-box
@@ -729,7 +857,7 @@ object ConfigBuilder {
         // Цепочка через DPI — только для TCP-протоколов (Hy2/TUIC — QUIC/UDP, им TCP-SOCKS ломает связь).
         // Аварийные ноды через ByeDPI не пускаем НИКОГДА: он корёжит приветствие,
         // которое мы как раз делаем похожим на обычный поход на сайт.
-        val isUdp = n.type == "Hysteria2" || n.type == "TUIC"
+        val isUdp = n.type == "Hysteria2" || n.type == "Hysteria" || n.type == "TUIC" || n.type == "WireGuard"
         if (chainViaDpi && !isUdp && !n.wl) out.put("detour", "dpi-socks")
         // В аварийном режиме только IPv4: по IPv6 такие сети обычно не пускают.
         // Имя сервера обычно приходит уже адресом (ZenVpnService.preresolve),
@@ -769,13 +897,14 @@ object ConfigBuilder {
                         tls.put("reality", JSONObject().put("enabled", true)
                             .put("public_key", n.pbk).put("short_id", n.sid))
                     if (n.alpn.isNotEmpty()) tls.put("alpn", JSONArray(n.alpn.split(",")))
+                    applyEch(tls, n)
                     // Имя в сертификате теперь заведомо не совпадёт с подставленным.
                     if (front || n.insecure) tls.put("insecure", true)
                     // Аварийная нода — поверх всего кладём консервативный профиль.
-                    if (n.wl) hardenTls(tls)
+                    if (n.wl) hardenTls(tls, allowInsecure = front || n.insecure)
                     out.put("tls", tls)
                 }
-                if (n.flow.isNotEmpty()) out.put("flow", n.flow)
+                if (n.type == "VLESS" && n.flow.isNotEmpty()) out.put("flow", n.flow)
                 if (n.transport.isNotEmpty() && n.transport != "tcp") {
                     // XHTTP/mKCP сюда не доходят — их забирает Xray (см. XrayEngine).
                     // Имена транспортов в sing-box: http, ws, grpc, httpupgrade, quic.
@@ -819,30 +948,9 @@ object ConfigBuilder {
                     })
                 if (n.obfs.isNotEmpty())
                     out.put("obfs", JSONObject().put("type", n.obfs).put("password", n.obfsPw))
-                // КОЛЬЧУГА ПРОТИВ РЕЗКИ UDP (06.12.2026) — смена потока ВСЕГДА,
-                // даже если у ноды один порт.
-                //
-                // ТСПУ режет UDP не «вообще», а поток: заблокированная
-                // четвёрка «наш IP:порт → сервер IP:порт» молчит 420 с, на любых
-                // портах (FOCI 2026, net4people #654), а свежий поток к тому же
-                // серверу проходит. Журнал 01–06.12: «UDP до Bypass-hy2-AT
-                // режут» 17 раз, и через секунду-другую канал оживал сам.
-                //
-                // sing-box на каждом прыжке открывает НОВЫЙ сокет (sing-quic
-                // hysteria/hop.go: dialFunc → новый исходный порт), старый
-                // дослушивает хвост — разрыва пути нет. Раньше прыгали только
-                // ноды с диапазоном портов от провайдера; теперь одиночный порт
-                // идёт как диапазон «p:p» — сервер тот же, исходный порт новый,
-                // для ТСПУ это новая четвёрка. Проверено 06.12 на ПК: сервер
-                // sing-box 1.14.6 и оригинальный hysteria 2.10, прыжок каждые
-                // 5 с, 6 МБ за 20 с — файл цел, пять исходных портов.
-                //
-                // Интервал случайный (10–25 с): ровный шаг — тоже примета. На
-                // медленной сети первые пакеты после прыжка дороже — реже.
-                // Для вспомогательного ИИ-выхода (ai-*) на одиночном порту оставляем
-                // чистый server_port: часть серверов Hysteria2 (напр. #Обход-hysteria-AT)
-                // в sing-box молчит при server_ports ["443:443"] + hop_interval.
-                if (aiExit && n.hopPorts.isBlank()) {
+                // A fixed endpoint must keep a stable UDP socket. A synthetic
+                // p:p range still makes sing-box reopen the socket every hop.
+                if (n.hopPorts.isBlank()) {
                     out.put("server_port", n.port)
                 } else {
                     val ranges = n.hopPorts.split(",").mapNotNull { r ->
@@ -881,12 +989,128 @@ object ConfigBuilder {
                     .apply { if (n.insecure) put("insecure", true) })
             }
             "Trojan" -> {
-                out.put("type", "trojan").put("password", n.password)
-                out.put("tls", JSONObject().put("enabled", true)
-                    .put("server_name", n.sni.ifEmpty { n.addr })
-                    .put("utls", JSONObject().put("enabled", true).put("fingerprint", pickFingerprint())))
+                val front = frontable(n, frontDomain)
+                val sni = if (front) frontDomain
+                          else n.sni.ifEmpty { if (n.host.isNotEmpty()) n.host else n.addr }
+                val useFp = if (armor && fp.isNotEmpty()) fp else n.fp.ifEmpty { "edge" }
+                val tls = JSONObject().put("enabled", true)
+                    .put("server_name", sni)
+                    .put("utls", JSONObject().put("enabled", true).put("fingerprint", useFp))
+                if (n.alpn.isNotEmpty()) tls.put("alpn", JSONArray(n.alpn.split(",")))
+                applyEch(tls, n)
+                if (front || n.insecure) tls.put("insecure", true)
+                if (n.wl) hardenTls(tls, allowInsecure = front || n.insecure)
+                out.put("type", "trojan").put("password", n.password).put("tls", tls)
+                if (n.transport.isNotEmpty() && n.transport != "tcp") {
+                    val kind = when (n.transport.lowercase()) {
+                        "h2", "http" -> "http"
+                        else -> n.transport.lowercase()
+                    }
+                    val t = JSONObject().put("type", kind)
+                    val hostHdr = if (front) frontDomain else n.host
+                    when (kind) {
+                        "ws", "httpupgrade" -> {
+                            t.put("path", n.path.ifEmpty { "/" })
+                            if (hostHdr.isNotEmpty()) t.put("headers", JSONObject().put("Host", hostHdr))
+                        }
+                        "http" -> {
+                            t.put("path", n.path.ifEmpty { "/" })
+                            if (hostHdr.isNotEmpty()) t.put("host", JSONArray().put(hostHdr))
+                        }
+                        "grpc" -> t.put("service_name", n.serviceName.ifEmpty { n.path })
+                    }
+                    out.put("transport", t)
+                }
             }
             "Shadowsocks" -> out.put("type", "shadowsocks").put("method", n.method).put("password", n.password)
+            "AnyTLS" -> {
+                val useFp = (if (armor && fp.isNotEmpty()) fp else n.fp.ifEmpty { "edge" })
+                    .let { if (n.pbk.isNotEmpty() && it == "android") "edge" else it }
+                    .let { if (n.pbk.isNotEmpty() && (LightHello.pqNow || n.pqv.isNotEmpty() || forcePq)) "chrome" else it }
+                val sni = n.sni.ifEmpty { n.host.ifEmpty { n.addr } }
+                val tls = JSONObject().put("enabled", true)
+                    .put("server_name", sni)
+                    .put("utls", JSONObject().put("enabled", true).put("fingerprint", useFp))
+                if (n.pbk.isNotEmpty())
+                    tls.put("reality", JSONObject().put("enabled", true)
+                        .put("public_key", n.pbk).put("short_id", n.sid))
+                if (n.alpn.isNotEmpty()) tls.put("alpn", JSONArray(n.alpn.split(",")))
+                if (n.insecure) tls.put("insecure", true)
+                applyEch(tls, n)
+                out.put("type", "anytls").put("password", n.password).put("tls", tls)
+            }
+            "ShadowTLS" -> {
+                val ver = n.version.coerceIn(1, 3)
+                val useFp = if (armor && fp.isNotEmpty()) fp else n.fp.ifEmpty { "edge" }
+                val tls = JSONObject().put("enabled", true)
+                    .put("server_name", n.sni.ifEmpty { n.addr })
+                    .put("utls", JSONObject().put("enabled", true).put("fingerprint", useFp))
+                if (n.alpn.isNotEmpty()) tls.put("alpn", JSONArray(n.alpn.split(",")))
+                if (n.insecure) tls.put("insecure", true)
+                out.put("type", "shadowtls").put("version", ver).put("tls", tls)
+                if (ver >= 2 && n.password.isNotEmpty()) out.put("password", n.password)
+            }
+            "SOCKS" -> {
+                out.put("type", "socks")
+                    .put("version", if (n.version == 4) { if (n.mode == "4a") "4a" else "4" } else "5")
+                if (n.username.isNotEmpty()) out.put("username", n.username)
+                if (n.password.isNotEmpty()) out.put("password", n.password)
+            }
+            "HTTP" -> {
+                out.put("type", "http")
+                if (n.username.isNotEmpty()) out.put("username", n.username)
+                if (n.password.isNotEmpty()) out.put("password", n.password)
+                if (n.path.isNotEmpty()) out.put("path", n.path)
+                if (n.security == "tls") {
+                    val tls = JSONObject().put("enabled", true).put("server_name", n.sni.ifEmpty { n.addr })
+                    if (n.insecure) tls.put("insecure", true)
+                    applyEch(tls, n)
+                    out.put("tls", tls)
+                }
+            }
+            "SSH" -> {
+                out.put("type", "ssh").put("user", n.username.ifEmpty { "root" })
+                if (n.password.isNotEmpty()) out.put("password", n.password)
+                if (n.sshPrivateKey.isNotEmpty()) out.put("private_key", n.sshPrivateKey)
+                if (n.sshPassphrase.isNotEmpty()) out.put("private_key_passphrase", n.sshPassphrase)
+            }
+            "Snell" -> {
+                out.put("type", "snell").put("psk", n.password).put("version", n.version.coerceIn(1, 6))
+            }
+            "Naive" -> {
+                val tls = JSONObject().put("enabled", true).put("server_name", n.sni.ifEmpty { n.addr })
+                if (n.alpn.isNotEmpty()) tls.put("alpn", JSONArray(n.alpn.split(",")))
+                if (n.insecure) tls.put("insecure", true)
+                applyEch(tls, n)
+                out.put("type", "naive").put("username", n.username).put("password", n.password).put("tls", tls)
+            }
+            "Hysteria" -> {
+                out.put("type", "hysteria").put("auth_str", n.auth)
+                    .put("up_mbps", if (hyUp > 0) hyUp else 20)
+                    .put("down_mbps", if (hyDown > 0) hyDown else 100)
+                if (n.obfsPw.isNotEmpty()) out.put("obfs", n.obfsPw)
+                out.put("tls", JSONObject().put("enabled", true)
+                    .put("server_name", n.sni.ifEmpty { n.addr })
+                    .apply {
+                        if (n.insecure) put("insecure", true)
+                        if (n.alpn.isNotEmpty()) put("alpn", JSONArray(n.alpn.split(",")))
+                    })
+            }
+            "Tor" -> {
+                out.remove("server"); out.remove("server_port"); out.remove("tcp_keep_alive"); out.remove("tcp_keep_alive_interval")
+                out.put("type", "tor")
+                if (n.path.isNotEmpty()) out.put("executable_path", n.path)
+            }
+            "WireGuard" -> {
+                out.remove("tcp_keep_alive"); out.remove("tcp_keep_alive_interval")
+                val addrs = n.wgAddresses.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                out.put("type", "wireguard")
+                    .put("local_address", JSONArray(addrs.ifEmpty { listOf("10.0.0.2/32") }))
+                    .put("private_key", n.wgPrivateKey)
+                    .put("peer_public_key", n.wgPeerPublicKey)
+                if (n.wgPsk.isNotEmpty()) out.put("pre_shared_key", n.wgPsk)
+                if (n.wgMtu > 0) out.put("mtu", n.wgMtu)
+            }
         }
         return out
     }

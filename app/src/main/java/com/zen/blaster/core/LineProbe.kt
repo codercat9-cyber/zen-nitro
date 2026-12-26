@@ -460,16 +460,21 @@ object LineProbe {
 
     // Сколько килобайт пройдёт, прежде чем встанет. Несколько запросов по
     // одному соединению — у многих сайтов главная страница меньше 16 КБ.
-    private fun volume(ip: String, port: Int, sni: String): Pair<Int, Boolean> {
+    private val baseHttp: okhttp3.OkHttpClient by lazy {
         val sec = java.util.concurrent.TimeUnit.SECONDS
-        val http = okhttp3.OkHttpClient.Builder()
-            .dns(object : okhttp3.Dns {
-                override fun lookup(hostname: String) = listOf(java.net.InetAddress.getByName(ip))
-            })
+        okhttp3.OkHttpClient.Builder()
             .socketFactory(Bypass.factory)
             .proxy(java.net.Proxy.NO_PROXY)
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .connectTimeout(5, sec).readTimeout(5, sec).callTimeout(30, sec)
+            .build()
+    }
+
+    private fun volume(ip: String, port: Int, sni: String): Pair<Int, Boolean> {
+        val http = baseHttp.newBuilder()
+            .dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String) = listOf(java.net.InetAddress.getByName(ip))
+            })
             .build()
         var total = 0L
         try {

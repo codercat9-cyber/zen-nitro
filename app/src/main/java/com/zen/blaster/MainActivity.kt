@@ -1,117 +1,115 @@
 package com.zen.blaster
 
+import android.animation.ValueAnimator
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DeveloperBoard
-import androidx.compose.material.icons.outlined.AltRoute
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.CloudSync
-import androidx.compose.material.icons.outlined.AddLink
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.FilterAlt
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.Policy
-import androidx.compose.material.icons.outlined.Router
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import com.zen.blaster.core.ConfigBuilder
-import com.zen.blaster.core.Prefs
+import com.zen.blaster.core.AppRouting
+import com.zen.blaster.core.TunnelProfile
+import com.zen.blaster.core.CoreModules
 import com.zen.blaster.core.MemTune
+import com.zen.blaster.core.Prefs
 import com.zen.blaster.core.Stats
 import com.zen.blaster.core.Subscriptions
+import com.zen.blaster.core.SubscriptionSources
+import com.zen.blaster.core.SubscriptionCache
 import com.zen.blaster.core.XrayEngine
 import com.zen.blaster.model.Node
+import com.zen.blaster.model.AwgProfile
+import com.zen.blaster.model.ServerLabels
+import com.zen.blaster.core.Resolver
 import com.zen.blaster.model.Subscription
-import com.zen.blaster.ui.*
+import com.zen.blaster.ui.ZEN_THEMES
+import com.zen.blaster.ui.ZenTheme
+import com.zen.blaster.ui.isZenDarkTheme
+import com.zen.blaster.ui.navigation.ZenAppShell
+import com.zen.blaster.ui.setZenAmoled
+import com.zen.blaster.ui.setZenDynamicColor
+import com.zen.blaster.ui.setZenTheme
+import com.zen.blaster.ui.setZenThemeMode
+import com.zen.blaster.ui.state.ZenUiBridge
 import com.zen.blaster.vpn.ZenAwgService
 import com.zen.blaster.vpn.ZenVpnService
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-// Готовые метки для нод: метка — подсказка человеку, куда эта нода годится.
-private val NODE_LABEL_PRESETS = listOf(
-    "🤖 AI" to "для нейросетей — чистый зарубежный выход",
-    "🎬 Видео" to "YouTube и стримы",
-    "🎮 Игры" to "низкий пинг",
-)
-
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        @Volatile private var crashLoggerInstalled = false
+        private val probeHttp by lazy {
+            okhttp3.OkHttpClient.Builder()
+                .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(14, java.util.concurrent.TimeUnit.SECONDS)
+                .proxy(java.net.Proxy.NO_PROXY)
+                .build()
+        }
+        private val UI_PREF_KEYS = setOf(
+            "vpnOn", "dpiOn", "dpiStrat", "dpiByeDpi", "armor", "killSwitch",
+            "autoRe", "autoSwitchNode", "holdAwake", "adBlock", "memLimitMb",
+            "gcMode", "ipv6", "googleV6Auto", "aiExitAuto", "turbo", "fakeIp",
+            "dnsMode", "aiRoute", "antiMl", "autoTune", "smartWatch", "muxOn",
+            "fragOn", "blockQuic", "tlsFpChoice", "tunStack", "hyBoost", "hyDown",
+            "hyUp", "wlMode", "wlDomain", "localAuth", "localUser", "localPass",
+            "lanProxy", "lanUser", "lanPass", "dnsProv", "dnsCustom", "autoFlush",
+            "subs", "manualLinks", "wlLinks", "splitApps", "routeBlock",
+            "routeProxy", "routeDirect", "updUrl", "coresSource", "dismissedNodes",
+        )
+        private class WeakPrefsListener(
+            host: MainActivity,
+        ) : android.content.SharedPreferences.OnSharedPreferenceChangeListener {
+            private val ref = java.lang.ref.WeakReference(host)
+            override fun onSharedPreferenceChanged(sp: android.content.SharedPreferences?, key: String?) {
+                val a = ref.get() ?: return
+                if (key == null || key in UI_PREF_KEYS) {
+                    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) a.prefsTick.intValue++
+                    else a.runOnUiThread { a.prefsTick.intValue++ }
+                }
+            }
+        }
+    }
+
     private lateinit var prefs: Prefs
+    private val prefsTick = mutableIntStateOf(0)
+    private var spRef: android.content.SharedPreferences? = null
+    private val prefsListener = WeakPrefsListener(this)
     private val nodes = mutableStateListOf<Node>()
     private val logLines = mutableStateListOf<String>()
+    private val logBase = mutableLongStateOf(0L)
+    private val logSeq = mutableLongStateOf(0L)
+    private val cliSeq = mutableLongStateOf(0L)
+    private var reconnectJob: Job? = null
     private var pendingConfig: String? = null
     private var pendingXray: String? = null      // конфиг Xray для текущего подключения
 
@@ -124,7 +122,9 @@ class MainActivity : ComponentActivity() {
     // обновления в шапке. Без него кнопка выглядит мёртвой: нажал, а понять,
     // работает оно или нет, можно только уйдя в логи.
     private val subsLoading = mutableStateOf(false)
-    private var subsLoadingAt = 0L
+    private var retryMissing = false
+    private var lastRetry = 0L
+    private var subsReloadQueued = false
     // Идёт ли замер пинга / проверка канала — от двойных нажатий.
     @Volatile private var pingBusy = false
     @Volatile private var probeBusy = false
@@ -163,6 +163,12 @@ class MainActivity : ComponentActivity() {
     private val showJournal = mutableStateOf(false)
     private val showLeaks = mutableStateOf(false)
     private val showBattery = mutableStateOf(false)
+    private val showTraffic = mutableStateOf(false)
+    private val showChainsDlg = mutableStateOf(false)
+    private val showNodeEditor = mutableStateOf(false)
+    private val editNode = mutableStateOf<Node?>(null)
+    private val showAwgEditor = mutableStateOf(false)
+    private val editAwg = mutableStateOf<com.zen.blaster.model.AwgProfile?>(null)
 
     // Как часто перемерять пинг всего списка сам по себе.
     private val PING_EVERY = 30 * 60_000L
@@ -301,41 +307,6 @@ class MainActivity : ComponentActivity() {
         if (ms <= 0) "?" else java.text.SimpleDateFormat("dd.MM", java.util.Locale.US)
             .format(java.util.Date(ms))
 
-    // ПРИМЕТА НОДЫ — по ней сводим повторы и узнаём ноду после обновления.
-    //
-    // Раньше приметой были только подписка, адрес с портом и имя. На одном
-    // хосте провайдер держит несколько разных серверов — например Reality
-    // поверх XHTTP и обычный VLESS-TLS, — и у них совпадает всё, кроме
-    // протокола с транспортом. Такие ноды считались одной и той же, и при
-    // сведении повторов лишние молча выбрасывались: подписка Sirius отдавала
-    // 15 серверов, а в списке оставалось 8.
-    //
-    // Протокол и транспорт в примету входят, а вот путь, SNI и ключи — нет:
-    // одну и ту же ноду разные клиенты подписки отдают то ссылкой, то JSON'ом,
-    // и мелкие расхождения разбора раздвоили бы её на пустом месте.
-    private fun nodeKey(n: Node): String =
-        "${n.sub}|${n.type}|${n.transport}|${n.addr}:${n.port}|${n.name}"
-
-    // Та же примета, но БЕЗ адреса: по ней узнаём ноду, которая просто
-    // переехала на другой IP. Для сведения повторов такой ключ не годится
-    // (у одного провайдера бывают тёзки — «🇧🇪Belgium [Hysteria2]» в списке
-    // fastlanehosting встречается дважды), но чтобы отличить переезд от
-    // исчезновения — ровно то, что нужно.
-    // Паспорт сервера без имени и подписки — по нему сводятся зеркала.
-    // ВСЕ параметры подключения: провайдеры отдают варианты одного сервера,
-    // отличающиеся только режимом XHTTP, flow или отпечатком, — это разные
-    // ноды, склеивать можно лишь точные копии (первая версия ключа на живых
-    // подписках 31.10 склеила 22 ноды из 144 — слишком жадно).
-    private fun serverKey(n: Node): String = listOf(
-        n.type, n.transport, "${n.addr}:${n.port}", n.uuid, n.auth, n.password, n.method,
-        n.encryption, n.sni, n.pbk, n.sid, n.spx, n.pqv, n.flow, n.path, n.host, n.serviceName, n.alpn,
-        n.security, n.fp, n.obfs, n.obfsPw, n.mode, n.extra, n.fm, n.hopPorts, n.seed, n.headerType,
-        n.alterId.toString(), n.insecure.toString(), n.cc
-    ).joinToString("|")
-
-    private fun movedKey(n: Node): String =
-        "${n.sub}|${n.type}|${n.transport}|${n.name}"
-
     // Найти выбранную ноду в новом списке.
     //
     // Три захода, от точного к терпимому:
@@ -396,7 +367,9 @@ class MainActivity : ComponentActivity() {
     // Режим Amnezia: отдельное ядро (AWG 1.5/2.0) и свой список профилей.
     private val awgProfiles = mutableStateListOf<com.zen.blaster.model.AwgProfile>()
     private val selectedAwg = mutableIntStateOf(0)
-    // Список профилей Amnezia: адрес сервера и оценка пинга (по имени профиля).
+    // Ключом служит endpoint. Одно и то же имя бывает у разных серверов.
+    private data class AwgPeer(val endpoint: String, val ip: String, val core: String)
+    private val awgPeer = mutableStateOf<AwgPeer?>(null)
     private val awgIp = androidx.compose.runtime.mutableStateMapOf<String, String>()
     private val awgPing = androidx.compose.runtime.mutableStateMapOf<String, Int>()
     private val engine = mutableIntStateOf(0)        // 0 — sing-box/Xray, 1 — Amnezia
@@ -419,8 +392,14 @@ class MainActivity : ComponentActivity() {
             }
             i.getStringExtra(ZenAwgService.B_EXIT_PLACE)?.let { Stats.exitPlace.value = it }
             i.getStringExtra(ZenAwgService.B_EXIT_IP)?.let { Stats.exitIp.value = it }
+            val endpoint = i.getStringExtra(ZenAwgService.B_ENDPOINT)
+            val ip = i.getStringExtra(ZenAwgService.B_SERVER_IP)
+            if (!endpoint.isNullOrBlank() && !ip.isNullOrBlank() && Resolver.isIpLiteral(ip)) {
+                awgPeer.value = AwgPeer(endpoint, ip, i.getStringExtra(ZenAwgService.B_CORE).orEmpty())
+            }
             if (i.hasExtra(ZenAwgService.B_CONNECTED)) {
                 val on = i.getBooleanExtra(ZenAwgService.B_CONNECTED, false)
+                if (!on) awgPeer.value = null
                 connState.intValue = if (on) 2 else 0
                 if (on) Stats.since.value = System.currentTimeMillis() else Stats.reset()
                 // Пока Amnezia поднята — наши сокеты мимо её туннеля через её службу.
@@ -474,12 +453,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        spRef = getSharedPreferences("zen", MODE_PRIVATE).also {
+            it.registerOnSharedPreferenceChangeListener(prefsListener)
+        }
         if (com.zen.blaster.core.Transfer.tryRestoreIfEmpty(this, prefs)) {
             com.zen.blaster.core.Blackbox.note("📦 подписки и профили автоматически восстановлены из zen-auto-backup.json")
         }
         com.zen.blaster.core.Transfer.autoBackup(this, prefs)
         com.zen.blaster.core.MemTune.applyEnv(this)   // до первой загрузки libbox (Go читает env раз)
+        enableEdgeToEdge()
         setZenTheme(prefs.themeId)
+        setZenThemeMode(prefs.themeMode)
+        setZenAmoled(prefs.amoledMode)
+        setZenDynamicColor(prefs.dynamicColor)
         selected.intValue = prefs.selectedServer
         selectedAwg.intValue = prefs.selectedAwg
         engine.intValue = prefs.engine
@@ -578,6 +564,7 @@ class MainActivity : ComponentActivity() {
                 prefs.cacheNodes(nodes)
                 pingTick.intValue++
             }
+            if (on) retryOnConnection()
             // Поднялось со второй попытки, после снятия подмены имени —
             // говорим прямо, в чём было дело.
             if (on && frontFailedFor.isNotEmpty()) {
@@ -631,7 +618,8 @@ class MainActivity : ComponentActivity() {
         // подписок, и первую попытку подключения.
         com.zen.blaster.core.Blackbox.init(this)
         // Почему умирали наши процессы с прошлого раза — словами системы (ExitLog).
-        kotlin.concurrent.thread(name = "zen-exitlog", isDaemon = true) { com.zen.blaster.core.ExitLog.record(this) }
+        val appCtx = applicationContext
+        kotlin.concurrent.thread(name = "zen-exitlog", isDaemon = true) { com.zen.blaster.core.ExitLog.record(appCtx) }
         com.zen.blaster.core.Blackbox.note(
             "▶ приложение открыто · ${com.zen.blaster.core.NetInfo.line(this)}")
 
@@ -643,14 +631,75 @@ class MainActivity : ComponentActivity() {
         relabel()
         checkCoresQuietly()
 
-        setContent { ZenTheme { HomeScreen() } }
+        setContent {
+            ZenTheme {
+                val dark = isZenDarkTheme()
+                LaunchedEffect(dark) {
+                    val style = if (dark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        )
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                }
+                val snackHost = remember { SnackbarHostState() }
+                val scope = rememberCoroutineScope()
+                val animatorsEnabled = remember {
+                    runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+                }
+                val bridge = remember { buildUiBridge() }
+                ZenAppShell(
+                    activity = this@MainActivity,
+                    bridge = bridge,
+                    snackbarHostState = snackHost,
+                    animatorsEnabled = animatorsEnabled,
+                    onShowSnack = { msg, actionLabel, onAction ->
+                        scope.launch {
+                            val res = snackHost.showSnackbar(
+                                message = msg,
+                                actionLabel = actionLabel,
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) onAction?.invoke()
+                        }
+                    },
+                )
+            }
+        }
         autoRefreshSubs()
         // Сначала показываем то, что уже знаем с прошлого раза, — кнопка
         // появляется мгновенно. Поход в сеть идёт следом и молча уточняет.
         update.value = com.zen.blaster.core.Updater.cached(this)
         checkUpdate(force = false)
         // Конфиг Amnezia могли открыть «поделиться» из файлового менеджера.
-        intent?.let { handleImportIntent(it) }
+        installShortcuts()
+        when (intent?.action) {
+            "com.zen.blaster.SHORTCUT_TOGGLE" -> toggle()
+            "com.zen.blaster.SHORTCUT_DISCONNECT" -> stopTunnel()
+            else -> intent?.let { handleImportIntent(it) }
+        }
+    }
+
+    private fun installShortcuts() {
+        if (android.os.Build.VERSION.SDK_INT < 25) return
+        runCatching {
+            val sm = getSystemService(android.content.pm.ShortcutManager::class.java) ?: return
+            val icon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_tile)
+            val toggle = android.content.pm.ShortcutInfo.Builder(this, "toggle_vpn")
+                .setShortLabel(getString(R.string.shortcut_toggle))
+                .setIcon(icon)
+                .setIntent(Intent(this, MainActivity::class.java).setAction("com.zen.blaster.SHORTCUT_TOGGLE"))
+                .build()
+            val stop = android.content.pm.ShortcutInfo.Builder(this, "disconnect_vpn")
+                .setShortLabel(getString(R.string.shortcut_disconnect))
+                .setIcon(icon)
+                .setIntent(Intent(this, MainActivity::class.java).setAction("com.zen.blaster.SHORTCUT_DISCONNECT"))
+                .build()
+            sm.dynamicShortcuts = listOf(toggle, stop)
+        }
     }
 
     // ------------------------------------------------------------ обновления
@@ -669,7 +718,11 @@ class MainActivity : ComponentActivity() {
                 updReady.value = null
                 updProgress.intValue = -2
                 runCatching { com.zen.blaster.core.Updater.apkFile(this@MainActivity).delete() }
-                if (force) log("✔ Обновлений нет, стоит свежая версия")
+                if (force) {
+                    if (com.zen.blaster.core.Updater.incompatible(this@MainActivity, prefs.updateUrl))
+                        log("Подпись этой установки отличается от подписи канала. Обновление поверх невозможно.")
+                    else log("Новых версий не найдено")
+                }
             } else log("⬆️ Есть версия ${r.name} (сборка ${r.code})")
         }
     }
@@ -764,8 +817,7 @@ class MainActivity : ComponentActivity() {
                     runCatching { java.net.URI(u).host }.getOrNull() ?: "Подписка"
                 else -> "Конфиг"
             }.take(40)
-            prefs.addSubscription(name, u)
-            added++
+            if (prefs.addSubscription(name, u)) added++ else dup++
         }
         if (added == 0) { toast("Это уже добавлено"); log("• $src: $dup уже известных ссылок"); return }
         toast(if (added == 1) "Добавлено" else "Добавлено: $added")
@@ -778,25 +830,27 @@ class MainActivity : ComponentActivity() {
     private fun toast(s: String) =
         android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
 
-    // Кнопка-действие в шапке списка. Рамка вместо голого слова: видно, что
-    // это кнопка, и в неё проще попасть пальцем.
-    @Composable
-    private fun ActionChip(label: String, onClick: () -> Unit) {
-        val shape = RoundedCornerShape(50)
-        Text(label, color = ZenCyan, fontSize = 13.sp, maxLines = 1,
-            modifier = Modifier
-                .clip(shape)
-                .border(1.dp, ZenCyan.copy(alpha = 0.45f), shape)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 6.dp))
-    }
 
-    override fun onNewIntent(i: Intent) {
+        override fun onNewIntent(i: Intent) {
         super.onNewIntent(i)
+        when (i.action) {
+            "com.zen.blaster.SHORTCUT_TOGGLE" -> { toggle(); return }
+            "com.zen.blaster.SHORTCUT_DISCONNECT" -> { stopTunnel(); return }
+        }
         // Перенос из второй версии Zen: перечитать подписки и профили Amnezia.
         if (i.getBooleanExtra(TransferActivity.RELOAD, false)) {
             awgProfiles.clear(); awgProfiles.addAll(prefs.awgProfiles())
-            loadServers(); return
+            nodeLabels.value = prefs.nodeLabels()
+            splitRu.value = prefs.geoRouting
+            dnsModeState.value = prefs.dnsMode
+            aiRouteState.value = prefs.aiRoute
+            tunMode.value = prefs.tunnelMode
+            useProxy.value = prefs.proxyMode
+            engine.intValue = prefs.engine
+            tunEngine.intValue = prefs.tunnelEngine
+            setZenTheme(prefs.themeId)
+            prefsTick.intValue++
+            loadServers(force = true); return
         }
         handleImportIntent(i)
     }
@@ -805,7 +859,12 @@ class MainActivity : ComponentActivity() {
     // показывать РЕАЛЬНОЕ состояние туннеля, а не то, что осталось в памяти.
     override fun onResume() {
         super.onResume()
+        if (update.value != null && com.zen.blaster.core.Updater.cached(this) == null) {
+            update.value = null
+            updReady.value = null
+        }
         val on = if (engine.intValue == 1) prefs.awgRunning && vpnActive() else ZenVpnService.isConnected
+        if (!on) awgPeer.value = null
         when {
             on && connState.intValue != 2 -> {
                 connState.intValue = 2
@@ -834,6 +893,15 @@ class MainActivity : ComponentActivity() {
     } catch (_: Throwable) { false }
 
     override fun onDestroy() {
+        reconnectJob?.cancel(); reconnectJob = null
+        awgWatch?.cancel(); awgWatch = null
+        spRef?.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        spRef = null
+        ZenVpnService.onLog = null
+        ZenVpnService.onCoreReject = null
+        ZenVpnService.onNodeSwitch = null
+        ZenVpnService.onState = null
+        com.zen.blaster.core.DnsCacheManager.onLog = null
         try { unregisterReceiver(awgReceiver) } catch (_: Throwable) {}
         super.onDestroy()
     }
@@ -874,10 +942,13 @@ class MainActivity : ComponentActivity() {
     // Падения кладём в файл рядом с настройками. Системный logcat живёт часы,
     // а жалоба «падает» приходит через дни — без этого стек не достать.
     private fun installCrashLogger() {
+        if (crashLoggerInstalled) return
+        crashLoggerInstalled = true
+        val dir = applicationContext.filesDir
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
-                val f = java.io.File(filesDir, "crash.log")
+                val f = java.io.File(dir, "crash.log")
                 // Держим только последние падения, файл не должен пухнуть.
                 val old = if (f.exists()) f.readText().takeLast(40_000) else ""
                 val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
@@ -891,17 +962,48 @@ class MainActivity : ComponentActivity() {
 
     // Показать сохранённые падения во вкладке логов.
     private fun dumpCrashLog() {
-        val f = java.io.File(filesDir, "crash.log")
-        if (!f.exists()) { log("✅ Файл падений пуст — с момента установки не падало"); return }
-        log("=== журнал падений (${f.length()} байт) ===")
-        f.readText().takeLast(4000).lines().forEach { if (it.isNotBlank()) log(it) }
+        lifecycleScope.launch {
+            val f = java.io.File(filesDir, "crash.log")
+            val payload = withContext(Dispatchers.IO) {
+                if (!f.exists()) null else f.length() to f.readText().takeLast(4000)
+            }
+            if (payload == null) { log("✅ Файл падений пуст — с момента установки не падало"); return@launch }
+            log("=== журнал падений (${payload.first} байт) ===")
+            payload.second.lines().forEach { if (it.isNotBlank()) log(it) }
+        }
+    }
+
+    private fun addLogLine(line: String) {
+        logLines.add(line)
+        if (logLines.size > 300) {
+            logLines.removeAt(0)
+            logBase.longValue++
+        }
+        logSeq.longValue++
+    }
+
+    private fun onLogsRestored(backup: List<String>) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runOnUiThread { onLogsRestored(backup) }
+            return
+        }
+        val combined = backup + logLines
+        val drop = (combined.size - 300).coerceAtLeast(0)
+        logLines.clear()
+        logLines.addAll(combined.drop(drop))
+        logBase.longValue = (logBase.longValue - backup.size + drop).coerceAtLeast(0L)
+        logSeq.longValue++
     }
 
     // Список на вкладке LOGS живёт в памяти и умирает вместе с приложением.
     // Всё то же самое зеркалим в чёрный ящик: во время сеанса — целиком,
     // вне его — только жалобы (см. Blackbox).
     private fun log(msg: String, journal: Boolean = true) {
-        logLines.add(msg); if (logLines.size > 300) logLines.removeAt(0)
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runOnUiThread { log(msg, journal) }
+            return
+        }
+        addLogLine(msg)
         if (!journal) return
         // ПОДМЕНА ИМЕНИ НЕ ПРИНЯТА — СРАЗУ, А НЕ С ТРЕТЬЕЙ ПОПЫТКИ (26.11.2026).
         // 24.11 XHTTP-нода «AI🤖» дважды падала с подменой на sun9-1.userapi.com
@@ -914,13 +1016,10 @@ class MainActivity : ComponentActivity() {
                 frontTry = null
                 prefs.rememberFrontHostile(trait)
                 frontFailedFor = key
-                logLines.add("⚡ Сервер не принимает подменённое имя (сертификат свой) — сразу пробую с родным именем, подмену этой ноде больше не предлагаю")
+                addLogLine("⚡ Сервер не принимает подменённое имя (сертификат свой) — сразу пробую с родным именем, подмену этой ноде больше не предлагаю")
                 com.zen.blaster.core.Blackbox.note("⚡ подмена имени отвергнута сервером (peer cert) — сразу без подмены, нода запомнена")
-                lifecycleScope.launch {
-                    stopTunnel(); kotlinx.coroutines.delay(900)
-                    connState.intValue = 1
-                    toggleConnect(force = true, noFront = true)
-                }
+                stopTunnel()
+                scheduleReconnect(900L, noFront = true)
             }
         }
         // Вывод ядер сюда тоже приходит, но в журнал его пишет сам сервис —
@@ -954,74 +1053,73 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun loadServers() {
-        // Двойное нажатие — не два похода в сеть. Но и не тишина: раньше
-        // кнопка в этот момент молча ничего не делала, и выглядело это как
-        // «обновить сломалась». А если прошлая загрузка почему-то повисла
-        // дольше двух минут — не держим кнопку мёртвой, начинаем заново.
-        if (subsLoading.value && System.currentTimeMillis() - subsLoadingAt < 120_000) {
-            log("⏳ Подписки уже обновляются — дождитесь")
-            // Видно на месте, а не только во вкладке логов: иначе кнопка
-            // выглядит сломанной (жалоба 01.11.2026).
-            toast("Подписки уже обновляются — подожди немного")
+    private fun savedSources(): List<List<Subscription>> {
+        val all = prefs.wlLinks().map { Subscription(WL_GROUP, it) } +
+            prefs.subscriptions() + prefs.manualLinks().map { Subscription("Свои ссылки", it) }
+        return SubscriptionSources.groups(all)
+    }
+
+    private fun retryOnConnection() {
+        if (!retryMissing || subsLoading.value || connState.intValue != 2) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastRetry != 0L && now - lastRetry < 90_000L) return
+        lastRetry = now
+        retryMissing = false
+        lifecycleScope.launch {
+            kotlinx.coroutines.delay(2500)
+            if (connState.intValue == 2 && !subsLoading.value) loadServers()
+        }
+    }
+
+    private fun loadServers(force: Boolean = false) {
+        if (subsLoading.value) {
+            if (force) subsReloadQueued = true
             return
         }
+        val groups = savedSources()
+        val sources = groups.map { it.first() }
+        val startedConnected = connState.intValue == 2
+        val started = android.os.SystemClock.elapsedRealtime()
         log("Загружаю подписки…")
         pickerStatus.value = "обновляю подписки…"
         subsLoading.value = true
-        subsLoadingAt = System.currentTimeMillis()
         lifecycleScope.launch {
-            // Флаг снимаем в любом случае: иначе одна упавшая подписка
-            // оставила бы значок крутиться навсегда.
+            var reload = false
+            var measureAfter = false
             try {
-            // Ручные ссылки идут теми же путями, что и подписки: парсер
-            // Subscriptions понимает и голый vless://, и адрес подписки.
-            val allSources = prefs.wlLinks().map { Subscription(WL_GROUP, it) } +
-                prefs.subscriptions() +
-                prefs.manualLinks().map { Subscription("Свои ссылки", it) }
-            // ОДНА ССЫЛКА — ОДИН ИСТОЧНИК.
-            //
-            // 31.10: ссылка «Rem-iCDN» стояла и в белом списке, и в подписках.
-            // Её тянули дважды и показывали одну ноду в двух группах. Тянем
-            // один раз; первым в списке идёт белый список — он и остаётся:
-            // аварийная пометка даёт ноде больше, чем обычная подписка.
-            val seenUrls = HashSet<String>()
-            val sources = allSources.filter { seenUrls.add(it.url.trim().trimEnd('/')) }
-            if (sources.size < allSources.size) {
-                val twice = (allSources - sources.toSet()).joinToString(", ") { "«${it.name}»" }
-                log("♊ Одна и та же ссылка добавлена дважды: $twice — тяну один раз")
-                com.zen.blaster.core.Blackbox.note("♊ повтор ссылки подписки: $twice — тяну один раз")
-            }
-            // На сотовой связи замер идёт щадящим шагом: полный веер по всему
-            // списку отнимает у туннеля минуту эфира.
-            // Пинг всего списка — не чаще раза в полчаса. Подписки тянутся при
-            // каждом открытии приложения, и раньше вместе с ними каждый раз
-            // шёл полный замер двухсот серверов: отсюда и нагрузка, и список,
-            // который перерисовывался всякий раз, как его откроешь.
             val pingDue = System.currentTimeMillis() - prefs.lastPingAll >= PING_EVERY
-            val fresh = Subscriptions.loadAll(sources,
+            val result = Subscriptions.refresh(sources,
                 gentle = com.zen.blaster.core.NetInfo.snapshot(this@MainActivity).mobile,
-                measure = pingDue)
+                measure = false, alternatives = SubscriptionSources.alternatives(groups))
+            val fresh = result.nodes
+            // An import or removal during a refresh supersedes this snapshot.
+            if (groups != savedSources()) {
+                reload = true
+                return@launch
+            }
+            com.zen.blaster.core.Blackbox.note("📥 Загрузка источников: ${sources.size}, получено нод: ${fresh.size}, " +
+                "${android.os.SystemClock.elapsedRealtime() - started} мс")
+            if (prefs.subServerHours != result.intervalHours && fresh.isNotEmpty()) {
+                prefs.subServerHours = result.intervalHours
+                if (prefs.subAutoUpdateHours > 0) com.zen.blaster.vpn.SubUpdateJob.schedule(this@MainActivity, prefs)
+            }
             // Подписки, получившие имя от своей панели, — запоминаем навсегда.
-            for ((url, name) in Subscriptions.renamed) prefs.renameSubscription(url, name)
+            for ((url, name) in result.renamed) prefs.renameSubscription(url, name)
             // Дальше сверка ответов идёт по ИМЕНАМ подписок — берём новые.
             // Прошлые ноды переименованной подписки переводим под новое имя,
             // если оно однозначно: иначе они ушли бы в «промолчала» и встали
             // в список второй копией рядом со свежими.
-            val srcs = sources.map { s -> Subscriptions.renamed[s.url]?.let { Subscription(it, s.url) } ?: s }
+            val srcs = sources.map { s -> result.renamed[s.url]?.let { Subscription(it, s.url) } ?: s }
             val byOld = sources.zip(srcs).filter { it.first.name != it.second.name }
                 .groupBy({ it.first.name }, { it.second.name })
             for (n in nodes) byOld[n.sub]?.distinct()?.singleOrNull()?.let { n.sub = it }
-            if (pingDue && fresh.isNotEmpty()) prefs.lastPingAll = System.currentTimeMillis()
-            com.zen.blaster.core.Blackbox.note(
-                if (pingDue) "📡 пинги серверов перемерены"
-                else "📡 пинги свежие (${(System.currentTimeMillis() - prefs.lastPingAll) / 60_000} мин) — не перемеряю")
             // Что панели сказали вместо нод — «лимит устройств», «подписка
             // закончилась». На заголовок подписки и всплывашкой: человек должен
             // видеть, что ноды этой подписки — старые и могут не работать.
             val gotNames = fresh.map { it.sub }.toSet()
             val stubbed = srcs.filter { it.name !in gotNames }
-                .mapNotNull { src -> Subscriptions.stubs[src.url]?.let { src.name to it } }
+                .mapNotNull { src -> result.stubs[src.url]?.let { src.name to it } }
+            retryMissing = srcs.any { it.name !in gotNames && it.url.startsWith("http") && it.url !in result.stubs.keys }
             subStubs.clear(); stubbed.forEach { (n, t) -> subStubs[n] = t }
             if (stubbed.isNotEmpty()) toast(stubbed.joinToString("\n") { "«${it.first}»: ${it.second}" }.take(200))
             if (fresh.isEmpty()) {
@@ -1045,151 +1143,7 @@ class MainActivity : ComponentActivity() {
             // тянется через поднятый туннель, и восьми секунд на мобильной
             // сети хватает не всегда. Это не повод терять сервера.
             val gotBySub = fresh.groupBy { it.sub }
-            val rescued = mutableListOf<Node>()
-            // Спасаем ГРУППУ, а не каждую ссылку.
-            //
-            // Аварийные ссылки все носят одно имя группы. Раньше цикл шёл по
-            // источникам и на каждой ссылке добавлял ВЕСЬ прошлый список этой
-            // группы заново: четыре ссылки — четыре копии. Список удваивался
-            // с каждым обновлением (12 → 48 → 96), одни и те же ноды стояли
-            // подряд по пять раз.
-            val handled = mutableSetOf<String>()
-            for (src in srcs) {
-                if (!handled.add(src.name)) continue
-                if ((gotBySub[src.name]?.size ?: 0) > 0) continue
-                val prev = nodes.filter { it.sub == src.name }
-                if (prev.isEmpty()) continue
-                rescued += prev
-                log("⚠️ «${src.name}» промолчала — оставляю прошлые ${prev.size}")
-            }
-            // НОДЫ, КОТОРЫЕ ПРОПАЛИ ИЗ ПОДПИСКИ, НЕ УДАЛЯЕМ СРАЗУ.
-            //
-            // Провайдер убирает сервер из выдачи, когда тот лёг: авария в
-            // ЦОДе, переезд, блокировка. Со стороны это выглядит так, будто
-            // сервер испарился — был вчера и нет сегодня, а вернётся ли он и
-            // когда, узнать неоткуда: в подписке его просто нет.
-            //
-            // Держим такие ноды в списке с датой пропажи. Вернёт провайдер —
-            // пометка снимется сама на ближайшем обновлении. Не вернёт за
-            // неделю — уберём совсем, чтобы список не превращался в архив.
-            //
-            // Спасённые (из молчавшей подписки) сюда НЕ попадают: там источник
-            // вообще не ответил, и делать вывод о судьбе конкретной ноды
-            // нельзя. Пропажа считается только по подпискам, которые ответили.
-            val answered = srcs.map { it.name }.filter { (gotBySub[it]?.size ?: 0) > 0 }.toSet()
-            val freshKeys = fresh.map { nodeKey(it) }.toSet()
-            // Примета БЕЗ адреса. Нода, у которой сменился только IP, — это та
-            // же нода, а не пропавшая плюс новая. Провайдеры с ротацией адресов
-            // иначе каждый раз «теряют» половину списка: в журнале 4 сентября
-            // одиннадцать нод fastlanehosting уходили в пропавшие и тут же
-            // возвращались, и так по кругу весь день.
-            val freshMoved = fresh.map { movedKey(it) }.toSet()
-            val now = System.currentTimeMillis()
-            val GONE_TTL = 7L * 24 * 60 * 60 * 1000      // неделя
-            val vanished = mutableListOf<Node>()
-            // Адреса, которые ЕСТЬ в свежей выдаче. По ним узнаём ноду,
-            // которую провайдер переименовал: адрес и порт те же, имя другое.
-            val freshAddrs = fresh.map { "${it.sub}|${it.addr}:${it.port}" }.toSet()
-            for (n in nodes) {
-                if (n.sub !in answered) continue          // источник промолчал
-                val key = nodeKey(n)
-                if (key in freshKeys) continue            // на месте
-                if (movedKey(n) in freshMoved) continue   // на месте, сменила адрес
-                // ПЕРЕИМЕНОВАННАЯ — ЭТО НЕ ВТОРАЯ НОДА, А ТА ЖЕ САМАЯ.
-                //
-                // Провайдер переименовывает ноды когда захочет: у Сириуса
-                // «ICEbreaker» разом потеряла ведущий пробел и заодно сменила
-                // тип на Reality-XHTTP. Старая запись оставалась в списке
-                // призраком — тот же адрес, то же имя с точностью до пробела,
-                // но помеченная «нет ответа». Человек видел в списке два
-                // одинаковых сервера и не понимал, который живой. Свежая
-                // версия уже в списке, призрак выбрасываем.
-                if ("${n.sub}|${n.addr}:${n.port}" in freshAddrs) continue
-                if (n.gone && now - n.goneAt > GONE_TTL) continue   // ждали неделю, хватит
-                if (!n.gone) { n.gone = true; n.goneAt = now }
-                vanished += n
-            }
-            if (vanished.isNotEmpty()) {
-                log("🕳 Не пришло в выдаче: ${vanished.size} — из списка НЕ убираю")
-                vanished.take(5).forEach { log("   ${it.name} (${it.sub})") }
-                com.zen.blaster.core.Blackbox.note(
-                    "🕳 не пришли в выдаче: " + vanished.joinToString(", ") { "«${it.name}»" }.take(300))
-            }
-            // Вернувшиеся — снимаем пометку молча.
-            fresh.forEach { it.gone = false; it.goneAt = 0L }
-
-            // И на всякий случай убираем повторы вообще: одна и та же нода
-            // может прийти из двух источников сразу.
-            val beforeDedup = fresh.size + rescued.size + vanished.size
-            val sameSub = (fresh + rescued + vanished).distinctBy { nodeKey(it) }
-            // ЗЕРКАЛА: ОДИН СЕРВЕР ИЗ РАЗНЫХ ПОДПИСОК — ОДНА СТРОКА.
-            //
-            // Ключ nodeKey начинается с имени подписки, и одна и та же нода из
-            // двух источников (зеркальные адреса одной панели, белый список и
-            // подписка) не сводилась никогда — в списке стояли близнецы.
-            // Сводим по «паспорту» сервера: тип, транспорт, адрес, порт, ключ
-            // доступа, имя для TLS и путь. Разные ключи доступа к одному
-            // серверу — разные ноды, их не трогаем. Оставляем живую копию,
-            // а из живых — аварийную, потом подписку, потом ручную ссылку.
-            // Конфиг-группа (raw) при сведении не теряется: какая бы копия ни
-            // осталась, запасные серверы провайдера едут с ней.
-            val rawOf = (fresh + rescued + vanished).filter { it.raw.isNotEmpty() }
-                .associate { serverKey(it) to it.raw }
-            val deduped = sameSub
-                .sortedWith(compareBy({ it.gone },
-                    { when (it.sub) { WL_GROUP -> 0; "Свои ссылки" -> 2; else -> 1 } }))
-                .distinctBy { serverKey(it) }
-                .map { n -> if (n.raw.isEmpty()) rawOf[serverKey(n)]?.let { n.copy(raw = it) } ?: n else n }
-            if (deduped.size < sameSub.size)
-                com.zen.blaster.core.Blackbox.note(
-                    "♊ один сервер в нескольких подписках: ${sameSub.size} → ${deduped.size}")
-            // Убранные крестиком не возвращаем, даже если панель их отдаёт.
-            val dismissed = prefs.dismissedNodes()
-            val list = deduped
-                .filterNot { dismissKey(it) in dismissed }
-                .sortedWith(compareBy(
-                { it.sub },
-                { it.badge() },
-                { if (it.ping in 1..899) it.ping else 100000 }
-            ))
-            // Сколько срезало сведение повторов. Строка нужна, чтобы такую
-            // пропажу было видно сразу: подписка отдаёт 15 нод, в списке 8 —
-            // и без этой цифры непонятно, потерялись они при разборе или при
-            // сведении.
-            if (beforeDedup > deduped.size)
-                com.zen.blaster.core.Blackbox.note(
-                    "♊ повторы сведены: $beforeDedup → ${deduped.size}")
-            // Помечаем аварийные ноды: по этому флагу к ним применяется
-            // отдельный, консервативный набор параметров.
-            list.forEach { it.wl = it.sub == WL_GROUP }
-            // Переносим уже измеренные пинги на совпадающие ноды, чтобы список
-            // не «моргал» в «—» после каждого обновления.
-            //
-            // По адресу, а не по имени: пинг — это время до адреса, и имя тут
-            // ни при чём. А имена провайдеры меняют — у переименованной ноды
-            // цифра пропадала бы до следующего замера.
-            //
-            // Удачную свежую цифру держим и тогда, когда свежий замер дал
-            // осечку: «999» или «-1» после одной осечки — это морось, а не
-            // новость. Час без удачного ответа — тогда уже говорим как есть.
-            val old = nodes.associateBy { traitKey(it) }
-            val nowMs = System.currentTimeMillis()
-            list.forEach { n ->
-                old[traitKey(n)]?.let { prev ->
-                    val prevFresh = prev.pingAt > 0L &&
-                        nowMs - prev.pingAt <= com.zen.blaster.core.Subscriptions.PING_HOLD
-                    if (n.ping !in 1..899 && (prevFresh || n.ping < 0)) {
-                        n.ping = prev.ping; n.pingExact = prev.pingExact; n.pingAt = prev.pingAt
-                    }
-                    // История молчания и отметка «через неё поднимался туннель»
-                    // живут в старом объекте: при обновлении подписки ноды
-                    // пересоздаются с нуля, и без переноса счётчик обнулялся бы
-                    // каждый раз — глухую было бы не отличить от той, что
-                    // промолчала впервые.
-                    if (n.silentTries == 0) n.silentTries = prev.silentTries
-                    if (n.lastOkAt == 0L) n.lastOkAt = prev.lastOkAt
-                }
-            }
+            val list = SubscriptionCache.merge(nodes, fresh, srcs, prefs.dismissedNodes(), log = { log(it) })
             val keep = nodes.getOrNull(selected.intValue)
             nodes.clear(); nodes.addAll(list)
             // Полный замер не подошёл по времени — но новые ноды, которых в
@@ -1210,7 +1164,7 @@ class MainActivity : ComponentActivity() {
             // Считаем по ТОМУ, ЧТО ПРИШЛО СЕЙЧАС, а не по итоговому списку:
             // иначе спасённые ноды маскировали бы мёртвую ссылку — источник
             // годами показывал бы «20 серверов», не отдавая ни одного.
-            val rescuedSubs = rescued.map { it.sub }.toSet()
+            val rescuedSubs = list.map { it.sub }.toSet() - gotNames
             sources.forEach { src ->
                 if (src.name in rescuedSubs) return@forEach   // уже сказали выше
                 val cnt = gotBySub[src.name]?.size ?: 0
@@ -1232,10 +1186,8 @@ class MainActivity : ComponentActivity() {
                             log("   она есть всегда, happ:// — лишь обёртка для одного клиента.")
                         }
                         u.startsWith("http") -> {
-                            log("   ссылка: ${u.length} символов, хвост …${u.takeLast(14)}")
-                            log("   Пробовал представиться: Happ, v2rayNG, Streisand, Shadowrocket,")
-                            log("   sing-box, NekoBox, браузером — панель не дала ни одной ноды.")
-                            log("   Скорее всего подписка кончилась, либо адрес обрезан при копировании.")
+                            log("   ссылка: ${u.length} символов")
+                            log("   " + (subStubs[src.name] ?: "Источник не ответил или не вернул конфиги. Сохранённые ноды остаются в списке."))
                         }
                         else ->
                             log("   Формат не распознан. Нужны vless://, hysteria2://, trojan://, ss://, tuic:// или https://")
@@ -1243,6 +1195,7 @@ class MainActivity : ComponentActivity() {
                 } else log("   ${src.name}: $cnt")
             }
             prefs.cacheNodes(list)
+            measureAfter = pingDue && list.isNotEmpty()
             // Выбор держится за САМУ НОДУ, а не за её номер: список только что
             // пересобрался, и номер почти наверняка указывает на другую.
             if (prefs.selectedKey.isEmpty()) keep?.let { prefs.selectedKey = keyOf(it) }
@@ -1263,15 +1216,15 @@ class MainActivity : ComponentActivity() {
             // Кто из панелей что отдал. Строка на каждое имя клиента: код
             // ответа, размер, сколько нод. По ней сразу видно и «панель нас
             // не пустила», и «под этим именем нод вдвое меньше».
-            com.zen.blaster.core.Subscriptions.report.toList()
+            result.report.toList()
                 .forEach { com.zen.blaster.core.Blackbox.note("   $it") }
             // Резолвер, который назвала подписка. Запоминаем всегда — даже
             // если человек сейчас выбрал другой: передумает, и «Авто» уже
             // будет знать, что подставить.
             // Лимиты подписок (сколько ГБ и дней осталось) — запомнить и показать.
-            com.zen.blaster.core.Quotas.merge(prefs, com.zen.blaster.core.Subscriptions.quotas)
+            com.zen.blaster.core.Quotas.merge(prefs, result.quotas)
             quotaTick.intValue++
-            val advised = com.zen.blaster.core.Subscriptions.subDns
+            val advised = result.subDns
             if (advised.isNotEmpty() && advised != prefs.autoDns) {
                 prefs.autoDns = advised
                 com.zen.blaster.core.DnsChoice.fromSub = advised
@@ -1285,7 +1238,7 @@ class MainActivity : ComponentActivity() {
 
             // Ссылки, которые пришли, но не разобрались. Раньше они исчезали
             // молча, и потерянная нода выглядела как «её нет у провайдера».
-            val lost = com.zen.blaster.core.Subscriptions.unparsed.toList()
+            val lost = result.unparsed.toList()
             if (lost.isNotEmpty()) {
                 log("⚠️ Не разобрано ссылок: ${lost.size} — эти серверы потеряны")
                 lost.take(5).forEach { log("   $it") }
@@ -1295,6 +1248,14 @@ class MainActivity : ComponentActivity() {
                 subsLoading.value = false
                 if (pickerStatus.value == "обновляю подписки…")
                     pickerStatus.value = "обновить не вышло — подробности во вкладке «Журнал»"
+                if (reload || subsReloadQueued) {
+                    subsReloadQueued = false
+                    loadServers()
+                }
+                else {
+                    if (measureAfter && !pingBusy) repingAll()
+                    if (!startedConnected && retryMissing) retryOnConnection()
+                }
             }
         }
     }
@@ -1433,7 +1394,7 @@ class MainActivity : ComponentActivity() {
             val deaf = nodes.filter { it.ping < 0 && it.silentTries >= Node.SILENT_LIMIT }
             val revived = nodes.filter { it.ping > 0 && it.pingExact.not() && it.silentTries == 0 }
             // Пересортировка заодно поднимает быстрые наверх.
-            val sorted = nodes.sortedWith(compareBy({ it.badge() },
+            val sorted = nodes.sortedWith(compareBy({ it.sub }, { it.badge() },
                 { if (it.ping in 1..899) it.ping else 100000 }))
             nodes.clear(); nodes.addAll(sorted)
             restoreSelection()
@@ -1462,8 +1423,11 @@ class MainActivity : ComponentActivity() {
 
     private fun probeLine(n: Node, manual: Boolean) {
         val k = traitKey(n)
-        if (!manual && System.currentTimeMillis() - (lineProbedAt[k] ?: 0L) < 2 * 60_000L) return
-        lineProbedAt[k] = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        if (lineProbedAt.size > 100) lineProbedAt.entries.removeIf { now - it.value > 10 * 60_000L }
+        if (lineProbedAt.size > 100) lineProbedAt.clear()
+        if (!manual && now - (lineProbedAt[k] ?: 0L) < 2 * 60_000L) return
+        lineProbedAt[k] = now
         if (manual) { probing.value = true; pickerStatus.value = "" }
         log("🩺 Проверка линии до «${n.name}»…")
         // След ядра — сейчас: следующая попытка его обнулит.
@@ -1515,11 +1479,7 @@ class MainActivity : ComponentActivity() {
                 "Google" to "https://www.gstatic.com/generate_204",
                 "YouTube" to "https://www.youtube.com/generate_204"
             )
-            val http = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
-                .callTimeout(14, java.util.concurrent.TimeUnit.SECONDS)
-                .proxy(java.net.Proxy.NO_PROXY).build()
+            val http = probeHttp
             // У Amnezia нет управляющего порта sing-box: раньше проверка
             // спрашивала его и рапортовала «нет ответа» по всем четырём при
             // живом туннеле. Наш собственный трафик Amnezia и так ведёт через
@@ -1675,6 +1635,10 @@ class MainActivity : ComponentActivity() {
     private fun toggleConnect(force: Boolean, forceXray: Boolean? = null,
                               noFront: Boolean = false, noChain: Boolean = false) {
         if (engine.intValue == 1) { connectAwg(); return }
+        if (prefs.tunnelProfile.isNotEmpty() && prefs.vpnEnabled) {
+            connectProfile()
+            return
+        }
 
         val vpnOn = prefs.vpnEnabled
         val dpiOn = prefs.dpiEnabled
@@ -1907,15 +1871,14 @@ class MainActivity : ComponentActivity() {
         if (aiExitNodes.isNotEmpty()) log("🤖 ИИ-выход наготове: " + aiExitNodes.joinToString(", ") { a ->
             "«${a.name}» (Google видит ${prefs.googleExit(traitKey(a))?.v4?.ifEmpty { "?" } ?: "резерв"})" } +
             " — включу, если для Google выход «${n?.name}» окажется в России или другой стране без Gemini")
+        val apps = AppRouting.from(prefs)
         val config = ConfigBuilder.build(
             n, prefs.geoRouting, prefs.ipv6, vpnOn, dpiOn, prefs.geoDir(), prefs.armor, viaXray,
             proxyMode, front,
             hyDown = brutal().first,
             hyUp = brutal().second,
             slowLink = com.zen.blaster.core.NetInfo.slowMobile(this),
-            // Приложения мимо туннеля — только при включённом обходе РУ:
-            // один переключатель на обе половины, сайты и приложения.
-            bypassApps = if (prefs.geoRouting) prefs.splitApps() else emptySet(),
+            bypassApps = apps.bypass, includeApps = apps.include,
             lanProxy = prefs.lanProxy, lanUser = prefs.lanUser,
             // Раздача на 0.0.0.0 без пароля — открытый прокси для всей сети (спецификация, п. 2.2).
             lanPass = if (prefs.lanProxy) prefs.ensureLanPass() else prefs.lanPass,
@@ -2196,6 +2159,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun scheduleReconnect(delayMs: Long = 900L, noFront: Boolean = false, awg: Boolean = false) {
+        reconnectJob?.cancel()
+        val gen = ++connectAttempt
+        reconnectJob = lifecycleScope.launch {
+            delay(delayMs)
+            if (gen != connectAttempt) return@launch
+            connState.intValue = 1
+            if (awg) connectAwg()
+            else toggleConnect(force = true, noFront = noFront)
+        }
+    }
+
     private fun applyDns(sel: Int, custom: String) {
         prefs.dnsProvider = sel
         prefs.dnsCustom = custom
@@ -2209,7 +2184,7 @@ class MainActivity : ComponentActivity() {
         if (connState.intValue != 0) {
             log("🔄 Смена DNS — переподключаюсь…")
             stopTunnel()
-            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
+            scheduleReconnect(900L)
         }
     }
 
@@ -2240,6 +2215,7 @@ class MainActivity : ComponentActivity() {
     // способ. Не гадаем по симптомам — стучимся напрямую в разрешённые адреса
     // и в заграничные и смотрим, что открылось.
     private fun sniffRegime() {
+        val gen = connectAttempt
         lifecycleScope.launch {
             log("🔎 Проверяю, что сегодня пропускает сеть…")
             val v = runCatching { com.zen.blaster.core.WhitelistSniff.probe() }.getOrNull()
@@ -2319,7 +2295,7 @@ class MainActivity : ComponentActivity() {
                     }
                     kotlinx.coroutines.delay(3_000)
                 }
-                if (connState.intValue != 0) toggleConnect(force = true)
+                if (gen == connectAttempt && connState.intValue != 0) toggleConnect(force = true)
             }
         }
     }
@@ -2386,6 +2362,8 @@ class MainActivity : ComponentActivity() {
     } catch (_: Throwable) { true }
 
     private fun stopAwg() {
+        reconnectJob?.cancel(); reconnectJob = null
+        ++connectAttempt
         ZenAwgService.stopAll(this)
         connState.intValue = 0
     }
@@ -2398,11 +2376,28 @@ class MainActivity : ComponentActivity() {
         log("🔄 Переключаюсь на ${awgProfiles.getOrNull(index)?.name ?: "профиль"}…")
         connState.intValue = 1
         stopAwg()
-        lifecycleScope.launch {
-            kotlinx.coroutines.delay(900)
-            connState.intValue = 1
-            connectAwg()
+        scheduleReconnect(900L, awg = true)
+    }
+
+    private fun connectProfile() {
+        val route = try { TunnelProfile.prepare(prefs.tunnelProfile, prefs, nodes.toList()) }
+        catch (e: Exception) {
+            connState.intValue = 0
+            prefs.lastConfig = ""
+            toast(e.message ?: "Профиль недоступен")
+            return
         }
+        ++connectAttempt
+        pendingAwg = null
+        pendingXray = null
+        attemptRace = false
+        prefs.connectedKey = ""
+        connState.intValue = 1
+        Stats.server.value = route.name
+        Stats.mode.value = if (prefs.tunnelProfile.startsWith("chain:")) "Цепочка" else "AutoSelector"
+        val config = route.config.toString()
+        val prep = VpnService.prepare(this)
+        if (prep != null) { pendingConfig = config; askVpn(prep) } else startTunnel(config)
     }
 
     private fun startTunnel(config: String) {
@@ -2429,6 +2424,14 @@ class MainActivity : ComponentActivity() {
     // Со стороны это выглядело так: жмёшь плитку, а сервер «вообще другой».
     // Пересобираем конфиг сразу при смене выбора, не дожидаясь подключения.
     private fun refreshLastConfig() {
+        if (prefs.tunnelProfile.isNotEmpty()) {
+            val route = runCatching { TunnelProfile.prepare(prefs.tunnelProfile, prefs, nodes.toList()) }.getOrNull()
+            prefs.lastConfig = route?.config?.toString().orEmpty()
+            prefs.lastXray = ""
+            prefs.lastServerName = route?.name.orEmpty()
+            prefs.lastDpi = prefs.dpiEnabled
+            return
+        }
         val n = nodes.getOrNull(selected.intValue) ?: return
         if (!n.supported() || !prefs.vpnEnabled) return
         try {
@@ -2445,6 +2448,9 @@ class MainActivity : ComponentActivity() {
 
     // Смена сервера на лету: гасим туннель и поднимаем заново на новой ноде.
     private fun switchServer(index: Int) {
+        if (nodes.getOrNull(index)?.supported() != true) { toast("Выберите доступный сервер"); return }
+        prefs.tunnelProfile = ""
+        prefsTick.intValue++
         selected.intValue = index
         prefs.selectedServer = index
         nodes.getOrNull(index)?.let { prefs.selectedKey = keyOf(it) }
@@ -2461,415 +2467,53 @@ class MainActivity : ComponentActivity() {
         connState.intValue = 1
         stopTunnel()
         // даём сервису корректно закрыться, затем поднимаем заново
-        lifecycleScope.launch {
-            kotlinx.coroutines.delay(900)
-            connState.intValue = 1
-            toggleConnect(force = true)
-        }
+        scheduleReconnect(900L)
     }
 
     // Гасим ядро sing-box всегда, а ядро Amnezia — только если оно вообще
     // запускалось: startService в чужой процесс поднимает его на ровном месте.
     private fun stopTunnel() {
+        reconnectJob?.cancel(); reconnectJob = null
+        ++connectAttempt
         startService(Intent(this, ZenVpnService::class.java).apply { action = ZenVpnService.ACTION_STOP })
         if (engine.intValue == 1 || prefs.lastAwg.isNotEmpty())
             ZenAwgService.stopAll(this)
         connState.intValue = 0
     }
 
-    // ------------------------------------------------------------- UI
-
-    @Composable
-    private fun HomeScreen() {
-        var tab by remember { mutableIntStateOf(0) }
-        Scaffold(
-            containerColor = ZenBg,
-            topBar = { TopBar() },
-            bottomBar = {
-                // Навбар как у Amnezia: только иконки, без подписей, тонкая линия сверху.
-                Column {
-                    HorizontalDivider(color = ZenDivider, thickness = 0.5.dp)
-                    Row(
-                        Modifier.fillMaxWidth().background(ZenBg).padding(vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        NavIcon(Icons.Outlined.Home, "Главная", tab == 0) { tab = 0 }
-                        NavIcon(Icons.Outlined.Settings, "Настройки", tab == 1) { tab = 1 }
-                        NavIcon(Icons.Outlined.Description, "Журнал", tab == 2) { tab = 2 }
-                    }
-                }
-            }
-        ) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize().background(ZenBg)) {
-                // «Доступно обновление ядер» — на главной, ведёт в Настройки.
-                val offer = coreOffer.value
-                if (tab == 0 && offer.isNotEmpty())
-                    Text("🧩 Доступно обновление ядер: $offer — нажмите, чтобы поставить",
-                        color = ZenCyan, fontSize = 13.sp,
-                        modifier = Modifier.fillMaxWidth()
-                            .background(ZenCyan.copy(alpha = 0.10f))
-                            .clickable { cardOpen[CORES_CARD] = true; jumpToCores.value = true; tab = 1 }
-                            .padding(horizontal = 20.dp, vertical = 10.dp))
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (tab) { 0 -> HomeTab(); 1 -> SettingsTab(); 2 -> LogsTab() }
-                }
-            }
-        }
-        if (showPicker.value) ServerPicker()
-        if (showTitleDlg.value) TitleDialog()
-        labelFor.value?.let { LabelDialog(it) }
-        if (showAppPicker.value) AppPicker()
-        if (showModesDlg.value) ModesDialog()
-        if (showJournal.value) JournalDialog()
-        if (showLeaks.value) LeaksDialog()
-        if (showBattery.value) BatteryDialog()
-    }
-
-    // ПРОВЕРКА УТЕЧЕК: что о вас видно снаружи.
-    //
-    // Люди справедливо не верят на слово: выбрал Финляндию, а сайты пишут
-    // «Москва». Разбираться приходилось вслепую, потому что источников у
-    // такой надписи несколько, и только часть из них вообще связана с VPN.
-    // Этот экран показывает все разом и честно говорит, что чинится, а что
-    // нет.
-    @Composable
-    private fun LeaksDialog() {
-        var lines by remember { mutableStateOf(listOf<Pair<String, String>>()) }
-        var busy by remember { mutableStateOf(true) }
-
-        LaunchedEffect(Unit) {
-            busy = true
-            val out = mutableListOf<Pair<String, String>>()
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val viaTun = if (connState.intValue == 2)
-                    com.zen.blaster.core.LocalProbe.where(viaTunnel = true) else null
-                val direct = com.zen.blaster.core.LocalProbe.where(viaTunnel = false)
-
-                out += "Через туннель" to (viaTun?.let { "${it.short()} · ${it.ip}" }
-                    ?: if (connState.intValue == 2) "не ответил" else "туннель не поднят")
-                out += "Напрямую (без VPN)" to (direct?.let { "${it.short()} · ${it.ip}" }
-                    ?: "не ответил")
-
-                // Совпадение адресов означает, что трафик идёт мимо туннеля —
-                // это и есть настоящая утечка, всё остальное ниже к VPN
-                // отношения не имеет.
-                if (viaTun != null && direct != null)
-                    out += "Итог" to (if (viaTun.ip == direct.ip)
-                        "⚠️ УТЕЧКА: адрес одинаковый, трафик идёт мимо туннеля"
-                    else "✅ адреса разные — трафик идёт через туннель")
-
-                // Резолверов теперь два, и в разговоре об утечках это как раз
-                // существенно: имена сайтов разрешает первый, адрес ноды —
-                // второй, и видят их разные люди.
-                val rIn = com.zen.blaster.core.DnsChoice.tunnelName(prefs.dnsProvider, prefs.dnsCustom)
-                val rPre = com.zen.blaster.core.DnsChoice.preName(prefs.dnsProvider, prefs.dnsCustom)
-                out += "Резолвер в туннеле" to rIn
-                if (rIn != rPre) out += "Резолвер до туннеля" to rPre
-                out += "Часовой пояс" to java.util.TimeZone.getDefault().id
-                out += "Язык системы" to java.util.Locale.getDefault().toString()
-                val tm = getSystemService(android.content.Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
-                out += "Страна SIM" to ((tm?.networkCountryIso ?: "").uppercase()
-                    .ifEmpty { "нет SIM" })
-            }
-            lines = out
-            busy = false
-        }
-
-        AlertDialog(
-            onDismissRequest = { showLeaks.value = false },
-            containerColor = ZenCard,
-            title = { Text("Что о вас видно снаружи", color = Color.White, fontSize = 17.sp) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (busy) Text("Спрашиваю у внешних служб…", color = ZenGray, fontSize = 13.sp)
-                    lines.forEach { (k, v) ->
-                        Text(k, color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
-                        Text(v, color = when {
-                            v.startsWith("⚠️") -> ZenRed
-                            v.startsWith("✅") -> ZenCyan
-                            else -> Color.White
-                        }, fontSize = 14.sp)
-                    }
-                    if (!busy) {
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            "Часовой пояс, язык и SIM видит любой сайт напрямую из системы — " +
-                            "им ваш адрес не нужен. Ни один VPN этого не скрывает: " +
-                            "«Москва» на сайтах чаще всего именно отсюда, а не из утечки. " +
-                            "Google вдобавок помнит ваши прошлые действия — там же, под " +
-                            "результатами, есть «Попробовать без персонализации».",
-                            color = ZenGray, fontSize = 11.sp
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLeaks.value = false }) {
-                    Text("Закрыть", color = ZenCyan)
-                }
-            }
-        )
-    }
-
-    // Чёрный ящик: что с ним можно сделать руками.
-    @Composable
-    private fun JournalDialog() {
-        val kb = com.zen.blaster.core.Blackbox.size() / 1024
-        AlertDialog(
-            onDismissRequest = { showJournal.value = false },
-            containerColor = ZenCard,
-            title = { Text("Журнал отладки", color = Color.White, fontSize = 17.sp) },
-            text = {
-                Column {
-                    Text(
-                        "Приложение само записывает каждую попытку подключения: сеть и " +
-                        "оператора, ноду, ядро, режимы, ход событий и чем кончилось. " +
-                        "Запись идёт на диск и переживает закрытие приложения — именно " +
-                        "по ней потом видно, почему нода не поднялась.",
-                        color = ZenGray, fontSize = 12.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text("Накоплено: $kb КБ", color = ZenCyan, fontSize = 12.sp)
-                    Text(com.zen.blaster.core.Blackbox.path(), color = ZenGray, fontSize = 10.sp)
-                    Spacer(Modifier.height(12.dp))
-                    // Метка ставится в момент странности, а подпись к ней —
-                    // одной строкой, пока не забылось.
-                    OutlinedTextField(
-                        value = markNote.value,
-                        onValueChange = { markNote.value = it.take(120) },
-                        label = { Text("что случилось (необязательно)", fontSize = 11.sp) },
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    // Отступы между пунктами НЕ декоративные. Compose растягивает
-                    // область касания у каждого до минимальных 48dp, и при
-                    // прежних 10dp зоны наезжали друг на друга на полсантиметра:
-                    // человек метил в «пометить», а попадал в «показать здесь».
-                    Text("★ пометить этот момент", color = ZenCyan, fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 8.dp).clickable {
-                            com.zen.blaster.core.Blackbox.mark(markNote.value.trim().ifEmpty {
-                                "${nodes.getOrNull(selected.intValue)?.name ?: "без сервера"} · " +
-                                com.zen.blaster.core.NetInfo.line(this@MainActivity)
-                            })
-                            markNote.value = ""
-                            showJournal.value = false
-                            toast("Помечено — ищите ★★★ в журнале")
-                            log("★ Момент помечен в журнале")
-                        })
-                    Spacer(Modifier.height(6.dp))
-                    Text("показать здесь", color = ZenCyan, fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                            .clickable { showJournal.value = false; dumpJournal() })
-                    Spacer(Modifier.height(6.dp))
-                    Text("отправить файлом", color = ZenCyan, fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                            .clickable { showJournal.value = false; shareJournal() })
-                    Spacer(Modifier.height(6.dp))
-                    Text("стереть накопленное", color = ZenRed, fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 8.dp).clickable {
-                            com.zen.blaster.core.Blackbox.clear()
-                            showJournal.value = false
-                            log("🧹 Журнал отладки стёрт — счётчики нод обнулены")
-                        })
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showJournal.value = false }) {
-                    Text("Закрыть", color = ZenGray)
-                }
-            }
-        )
-    }
-
-    // Показать отчёт прямо на вкладке логов. Хвост, а не весь файл: на экране
-    // всё равно читаются последние события, а 300 КБ в список класть незачем.
     private fun dumpJournal() {
-        val r = com.zen.blaster.core.Blackbox.report(this)
-        val lines = r.lines()
-        val head = lines.takeWhile { !it.startsWith("── как оно шло") }
-        val tail = lines.drop(head.size).takeLast(150)
-        (head + tail).forEach { if (it.isNotBlank()) log(it) }
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { com.zen.blaster.core.Blackbox.report(this@MainActivity) }
+            val lines = r.lines()
+            val head = lines.takeWhile { !it.startsWith("── как оно шло") }
+            val tail = lines.drop(head.size).takeLast(150)
+            (head + tail).forEach { if (it.isNotBlank()) log(it) }
+        }
     }
 
     // Отдать отчёт наружу — в мессенджер, почтой, куда угодно.
     private fun shareJournal() {
-        val f = com.zen.blaster.core.Blackbox.export(this)
-        if (f == null) { toast("Не смог собрать отчёт"); return }
-        try {
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                this, "$packageName.files", f)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "ZEN NITRO — журнал отладки")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        lifecycleScope.launch {
+            val f = withContext(Dispatchers.IO) { com.zen.blaster.core.Blackbox.export(this@MainActivity) }
+            if (f == null) { toast("Не смог собрать отчёт"); return@launch }
+            try {
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    this@MainActivity, "$packageName.files", f)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "ZEN NITRO — журнал отладки")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, "Отправить журнал"))
+            } catch (t: Throwable) {
+                log("❌ Не удалось отправить журнал: ${t.message}")
             }
-            startActivity(Intent.createChooser(send, "Отправить журнал"))
-        } catch (t: Throwable) {
-            log("❌ Не удалось отправить журнал: ${t.message}")
         }
     }
 
     // Шапка: название по центру готикой, справа две рабочие кнопки.
-    //
-    // Обе вынесены сюда намеренно: и обновление подписок, и вставка ноды из
-    // буфера раньше жили в глубине Настроек, а нужны они чаще всего именно
-    // тогда, когда некогда — нода сдохла, ссылку скинули в чат, надо
-    // подключиться сейчас. Высота строки 46dp — плотно, кольцо не поджимает.
-    @Composable
-    private fun TopBar() {
-        Box(
-            Modifier.fillMaxWidth().statusBarsPadding()
-                .height(46.dp).padding(horizontal = 6.dp)
-        ) {
-            Text(
-                titleText.value.ifBlank { "ZEN NITRO" },
-                color = Color.White,
-                fontFamily = zenTitleFont(titleFont.intValue),
-                fontSize = titleSize.intValue.sp,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                // letterSpacing в минус: готика и так узкая, а с обычным
-                // трекингом название расползалось под самые кнопки.
-                letterSpacing = (-0.5).sp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    // Ширину ограничиваем явно: своё длинное название иначе
-                    // уехало бы под кнопки справа и накрыло их собой.
-                    .fillMaxWidth(0.62f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { showTitleDlg.value = true },
-                textAlign = TextAlign.Center
-            )
-            // Слева — режимы: ядро и «туннель или прокси». Раньше они висели
-            // двумя рядами кнопок под кольцом и перегружали главный экран.
-            Icon(
-                Icons.Outlined.Tune, "режимы",
-                tint = if (tunEngine.intValue != 0 || useProxy.value) ZenCyan else Color.White,
-                modifier = Modifier.align(Alignment.CenterStart).size(34.dp)
-                    .clip(CircleShape)
-                    .clickable { showModesDlg.value = true }
-                    .padding(6.dp)
-            )
-            Row(
-                Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Обновить подписки. Крутится, пока идёт загрузка.
-                val spin = rememberInfiniteTransition(label = "subs")
-                val a = if (subsLoading.value)
-                    spin.animateFloat(0f, 360f,
-                        infiniteRepeatable(tween(900, easing = LinearEasing)),
-                        label = "subsAngle").value
-                else 0f
-                Icon(
-                    Icons.Outlined.Refresh, "обновить подписки",
-                    tint = if (subsLoading.value) ZenCyan else Color.White,
-                    modifier = Modifier.size(34.dp)
-                        .clip(CircleShape)
-                        .clickable { loadServers() }
-                        .padding(6.dp)
-                        .graphicsLayer { rotationZ = a }
-                )
-                Spacer(Modifier.width(2.dp))
-                // Вставить ноду/подписку из буфера — одно нажатие, без диалогов.
-                Icon(
-                    Icons.Outlined.Add, "добавить из буфера",
-                    tint = Color.White,
-                    modifier = Modifier.size(34.dp)
-                        .clip(CircleShape)
-                        .clickable { quickAddFromClipboard() }
-                        .padding(5.dp)
-                )
-            }
-        }
-    }
 
-    // Раздельное туннелирование — одна кнопка на главном экране.
-    //
-    // Смысл: РУ-сайты и выбранные РУ-приложения идут МИМО туннеля своим
-    // настоящим адресом, остальное остаётся в туннеле. Банк, госуслуги и
-    // маркетплейс видят обычное подключение из России и не поднимают шум,
-    // а выключать ради них весь VPN не нужно.
-    //
-    // Кнопка тут, а не в глубине настроек, потому что жмут её часто — ровно
-    // в тот момент, когда некогда искать.
-    // Две кнопки под кольцом: чем поднимать ноду и куда пускать РУ.
-    // Обе на виду, потому что переключают их часто и обычно в спешке.
-    @Composable
-    private fun ModeChips() {
-        // Под кольцом остаётся ОДНА строка — обход РУ. Его переключают часто
-        // и на бегу, поэтому ему место на виду.
-        //
-        // Выбор ядра и «туннель или прокси» переехали в отдельное окно под
-        // значком слева сверху: их трогают редко, а три ряда кнопок под
-        // кольцом превращали главный экран в приборную панель.
-        SplitRuChip()
-    }
-
-    // Окно «Режимы» — то, что раньше висело рядами под кольцом.
-    @Composable
-    private fun ModesDialog() {
-        AlertDialog(
-            onDismissRequest = { showModesDlg.value = false },
-            containerColor = ZenCard,
-            title = { Text("Режимы", color = Color.White, fontSize = 17.sp) },
-            text = {
-                // С прокруткой: на Xiaomi 14.11.2026 третий режим уходил за низ окна,
-                // и выбрать «Только прокси» отсюда было нельзя.
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("ЯДРО ТУННЕЛЯ", color = ZenRed, fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold)
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        listOf(0 to "Авто", 1 to "sing-box", 2 to "Xray").forEach { (v, label) ->
-                            val on = tunEngine.intValue == v
-                            Surface(
-                                color = if (on) ZenCyan.copy(alpha = 0.18f) else ZenBg,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f).padding(end = 5.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { switchEngine(v) }
-                            ) {
-                                Text(label, color = if (on) ZenCyan else ZenGray, fontSize = 12.sp,
-                                    maxLines = 1, textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp))
-                            }
-                        }
-                    }
-                    Text(
-                        "Авто: XHTTP и kcp — через Xray, остальное — sing-box. Ручной — " +
-                        "если нода встаёт лишь в одном ядре (откат на второе тогда выключен).",
-                        color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-                    Text("КАК ПОДНИМАТЬ НОДУ", color = ZenRed, fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold)
-                    // Столбиком, как в настройках: в три кнопки в ряд «TUN + прокси» и
-                    // «Только прокси» не влезали — на Xiaomi 14.11.2026 было «Только» × 2.
-                    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                        listOf("tun_proxy" to "TUN + прокси" to "VPN и SOCKS5/HTTP на 127.0.0.1:${Prefs.PROXY_PORT}",
-                            "tun" to "Только TUN" to "весь телефон через VPN",
-                            "proxy" to "Только прокси" to "без VPN: только SOCKS5/HTTP").forEach { (p, sub) ->
-                            ModeOption(p.second, sub, tunMode.value == p.first, compact = true) {
-                                switchTunnelMode(p.first) }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Text("ГОТОВО", color = ZenCyan, fontSize = 14.sp,
-                    modifier = Modifier
-                        .clickable { showModesDlg.value = false }
-                        .padding(horizontal = 12.dp, vertical = 8.dp))
-            }
-        )
-    }
     private fun switchEngine(v: Int) {
         if (tunEngine.intValue == v) return
         tunEngine.intValue = v
@@ -2882,7 +2526,7 @@ class MainActivity : ComponentActivity() {
         if (connState.intValue != 0) {
             log("🔄 Смена ядра — переподключаюсь…")
             stopTunnel()
-            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
+            scheduleReconnect(900L)
         }
     }
     // Смена режима туннеля из любого места (окно «Режимы», настройки, терминал):
@@ -2934,19 +2578,6 @@ class MainActivity : ComponentActivity() {
     // 34 дн.». Оранжевым — меньше 10 % или 3 дней, красным — кончилось.
     private val quotaTick = mutableIntStateOf(0)
 
-    @Composable
-    private fun QuotaLine(subName: String, center: Boolean = false) {
-        val q = remember(subName, quotaTick.intValue) { com.zen.blaster.core.Quotas.forSub(prefs, subName) } ?: return
-        val t = com.zen.blaster.core.Quotas.text(q)
-        if (t.isEmpty()) return
-        val c = when (com.zen.blaster.core.Quotas.level(q)) { 2 -> Color(0xFFE0483C); 1 -> Color(0xFFE87A3A); else -> ZenGray }
-        // Две строки, а не одна: «💾 864,0 из 900,0 ГБ · 📅 ещё 26 дн. (до 20.12)» на
-        // узкой полке обрезалась посередине (24.11). Лимит — только у подписки,
-        // под активной нодой на главной его больше нет.
-        Text(if (center) t else "  $t", color = c, fontSize = 11.sp, maxLines = 2, softWrap = true,
-            textAlign = if (center) TextAlign.Center else null,
-            modifier = if (center) Modifier.fillMaxWidth().padding(top = 2.dp) else Modifier)
-    }
 
     private fun sendTransfer() {
         try {
@@ -2967,66 +2598,7 @@ class MainActivity : ComponentActivity() {
         if (connState.intValue != 0) {
             log("🔄 Смена режима — переподключаюсь…")
             stopTunnel()
-            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
-        }
-    }
-
-    private fun switchProxyMode(v: Boolean) {
-        if (useProxy.value == v) return
-        useProxy.value = v
-        prefs.proxyMode = v
-        log(if (v) "🔌 Нода как прокси: 127.0.0.1:${Prefs.PROXY_PORT}, маршруты не трогаю"
-            else "🛡 Нода как туннель: весь трафик телефона")
-        if (connState.intValue != 0) {
-            log("🔄 Смена режима — переподключаюсь…")
-            stopTunnel()
-            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
-        }
-    }
-
-    @Composable
-    private fun SplitRuChip() {
-        val on = splitRu.value
-        val apps = remember(on, showAppPicker.value) { prefs.splitApps().size }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                color = if (on) ZenCyan.copy(alpha = 0.16f) else ZenCard,
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { toggleSplitRu(!on) }
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(if (on) "🇷🇺" else "🌍", fontSize = 13.sp)
-                    Spacer(Modifier.width(7.dp))
-                    // Без хвоста «· вкл»: состояние и так читается по цвету и
-                    // заливке, а на узком экране эти четыре знака выталкивали
-                    // соседнюю кнопку за край — она обрезалась на полуслове.
-                    Text("РУ мимо туннеля",
-                        color = if (on) ZenCyan else ZenGray, fontSize = 13.sp,
-                        maxLines = 1, softWrap = false)
-                }
-            }
-            if (on) {
-                Spacer(Modifier.width(6.dp))
-                Surface(
-                    color = ZenCard,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.clip(RoundedCornerShape(20.dp))
-                        .clickable { showAppPicker.value = true }
-                ) {
-                    Text(
-                        if (apps > 0) "$apps прил." else "приложения",
-                        color = ZenGray, fontSize = 12.sp, maxLines = 1, softWrap = false,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
-                }
-            }
+            scheduleReconnect(900L)
         }
     }
 
@@ -3043,7 +2615,7 @@ class MainActivity : ComponentActivity() {
         if (connState.intValue != 0) {
             log("🔄 Меняю режим DNS — переподключаюсь…")
             stopTunnel()
-            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
+            scheduleReconnect(900L)
         }
     }
 
@@ -3061,7 +2633,7 @@ class MainActivity : ComponentActivity() {
         if (connState.intValue != 0) {
             log("🔄 Меняю маршрут ИИ — переподключаюсь…")
             stopTunnel()
-            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
+            scheduleReconnect(900L)
         }
     }
 
@@ -3073,7 +2645,7 @@ class MainActivity : ComponentActivity() {
     private fun toggleSplitRu(on: Boolean) {
         splitRu.value = on
         prefs.geoRouting = on
-        if (on && prefs.splitApps().isEmpty()) {
+        if (on && prefs.splitMode != "include" && prefs.splitApps().isEmpty()) {
             // Первое включение: предлагаем то, что похоже на наше, но список
             // сразу показываем — решает человек, а не догадка по имени пакета.
             lifecycleScope.launch {
@@ -3093,2152 +2665,13 @@ class MainActivity : ComponentActivity() {
         if (connState.intValue != 0) {
             log("🔄 Меняю маршрутизацию — переподключаюсь…")
             stopTunnel()
-            lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
+            scheduleReconnect(900L)
         }
     }
 
     // Выбор приложений, которые ходят мимо туннеля.
-    @Composable
-    private fun AppPicker() {
-        var query by remember { mutableStateOf("") }
-        var chosen by remember { mutableStateOf(prefs.splitApps()) }
-        var all by remember { mutableStateOf<List<com.zen.blaster.core.RuApps.Entry>?>(null) }
-        // Список установленного собирается сотнями миллисекунд — не на главном
-        // потоке, иначе окно открывается рывком.
-        LaunchedEffect(Unit) {
-            all = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.zen.blaster.core.RuApps.installed(this@MainActivity)
-            }
-        }
-        fun save(s: Set<String>) { chosen = s; prefs.setSplitApps(s) }
 
-        Box(
-            Modifier.fillMaxSize().background(Color(0xCC000000)).clickable(
-                interactionSource = remember { MutableInteractionSource() }, indication = null
-            ) { showAppPicker.value = false },
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            Surface(
-                color = ZenCard,
-                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f).clickable(
-                    interactionSource = remember { MutableInteractionSource() }, indication = null
-                ) {}
-            ) {
-                Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-                    Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp),
-                        contentAlignment = Alignment.Center) {
-                        Box(Modifier.width(34.dp).height(4.dp)
-                            .background(Color(0xFF3A3A3F), RoundedCornerShape(2.dp)))
-                    }
-                    Text("Мимо туннеля", color = Color.White, fontSize = 17.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp))
-                    Text(
-                        "Эти приложения не заходят в туннель вовсе: видят настоящий адрес " +
-                        "и обычную сеть. Отмечено: ${chosen.size}",
-                        color = ZenGray, fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                    )
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-                        Text("все российские", color = ZenCyan, fontSize = 12.sp,
-                            modifier = Modifier.clickable {
-                                save(chosen + (all.orEmpty().filter { it.ru }.map { it.pkg }))
-                            })
-                        Spacer(Modifier.width(16.dp))
-                        Text("снять все", color = ZenGray, fontSize = 12.sp,
-                            modifier = Modifier.clickable { save(emptySet()) })
-                    }
-                    OutlinedTextField(
-                        value = query, onValueChange = { query = it },
-                        placeholder = { Text("поиск", color = ZenGray, fontSize = 13.sp) },
-                        textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = ZenCyan, unfocusedBorderColor = ZenDivider,
-                            cursorColor = ZenCyan),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
-                    )
-
-                    val list = all
-                    if (list == null) {
-                        Text("Читаю список приложений…", color = ZenGray, fontSize = 13.sp,
-                            modifier = Modifier.padding(20.dp))
-                    } else {
-                        val q = query.trim().lowercase()
-                        val shown = if (q.isEmpty()) list
-                        else list.filter { it.label.lowercase().contains(q) || it.pkg.contains(q) }
-                        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                            items(shown, key = { it.pkg }) { e ->
-                                val on = e.pkg in chosen
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clickable {
-                                            save(if (on) chosen - e.pkg else chosen + e.pkg)
-                                        }
-                                        .padding(horizontal = 20.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(e.label, color = if (on) ZenCyan else Color.White,
-                                            fontSize = 14.sp, maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                        Text(e.pkg + if (e.ru) "  · российское" else "",
-                                            color = ZenGray, fontSize = 10.sp, maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                    }
-                                    Switch(checked = on, onCheckedChange = {
-                                        save(if (on) chosen - e.pkg else chosen + e.pkg)
-                                    })
-                                }
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            showAppPicker.value = false
-                            if (connState.intValue != 0) {
-                                log("🔄 Список изменился — переподключаюсь…")
-                                stopTunnel()
-                                lifecycleScope.launch {
-                                    kotlinx.coroutines.delay(900); toggleConnect(force = true)
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = ZenCyan),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
-                    ) { Text("ГОТОВО", color = Color.Black) }
-                }
-            }
-        }
-    }
-
-    // Метка ноды — маленькая плашка перед именем.
-    @Composable
-    private fun LabelChip(label: String, size: Int, modifier: Modifier = Modifier.padding(end = 8.dp)) {
-        Surface(
-            color = ZenCyan.copy(alpha = 0.16f),
-            shape = RoundedCornerShape(6.dp),
-            modifier = modifier
-        ) {
-            Text(label, color = ZenCyan, fontSize = size.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-        }
-    }
-
-    // ПОДПИСЬ НОДЫ. Человек знает про ноду то, чего не знаем мы: «этот
-    // каскад вышел в США напрямую — для нейросетей». Готовые метки — одним
-    // нажатием, своя — текстом. Метка живёт по имени ноды (см. Prefs).
-    @Composable
-    private fun LabelDialog(name: String) {
-        val current = nodeLabels.value[name].orEmpty()
-        var text by remember(name) { mutableStateOf(current) }
-        fun save(v: String?) {
-            val node = nodes.firstOrNull { it.name == name }
-            prefs.setNodeLabel(name, v, node?.let { traitKey(it) } ?: "")
-            nodeLabels.value = prefs.nodeLabels()
-            labelFor.value = null
-            val msg = if (v.isNullOrBlank()) "🏷 «$name»: метка снята" else "🏷 «$name» подписана: ${v.trim()}"
-            log(msg)
-            // И в журнал — по нему метки можно восстановить, если что.
-            com.zen.blaster.core.Blackbox.note(msg + (node?.let { " (${traitKey(it)})" } ?: ""))
-        }
-        AlertDialog(
-            onDismissRequest = { labelFor.value = null },
-            containerColor = ZenCard,
-            title = { Text("Метка сервера", color = Color.White, fontSize = 17.sp) },
-            text = {
-                Column {
-                    Text(name, color = ZenGray, fontSize = 13.sp, maxLines = 2)
-                    // Что нода показала на деле: пускают ли с неё нейросети.
-                    // Метку «AI» ставить по факту, а не по флагу в имени.
-                    val ai = remember(name) { prefs.aiAccess(name) }
-                    Text(ai?.let { "🤖 проверено: ${it.first}" }
-                            ?: "🤖 нейросети с этой ноды ещё не проверялись — подключитесь к ней",
-                        color = if (ai?.second == true) ZenCyan else ZenGray, fontSize = 12.sp)
-                    Spacer(Modifier.height(10.dp))
-                    NODE_LABEL_PRESETS.forEach { (label, hint) ->
-                        Surface(
-                            color = if (label == current) ZenCyan.copy(alpha = 0.18f) else Color.Transparent,
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                                .clickable { save(label) }
-                        ) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                LabelChip(label, 13)
-                                Text(hint, color = ZenGray, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = text, onValueChange = { text = it.take(24) },
-                        singleLine = true,
-                        label = { Text("своя метка", fontSize = 12.sp) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                            focusedBorderColor = ZenCyan, cursorColor = ZenCyan)
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { save(text) }) { Text("СОХРАНИТЬ", color = ZenCyan) }
-            },
-            dismissButton = {
-                if (current.isNotEmpty())
-                    TextButton(onClick = { save(null) }) { Text("СНЯТЬ МЕТКУ", color = ZenRed) }
-                else
-                    TextButton(onClick = { labelFor.value = null }) { Text("ОТМЕНА", color = ZenGray) }
-            }
-        )
-    }
-
-    // Настройка надписи сверху — по тапу прямо по ней.
-    //
-    // Готика нравится не всем, а спорить о вкусах бессмысленно: проще дать
-    // человеку поменять. Меняется сразу, без «применить» — видно на самом
-    // заголовке за спиной у окошка.
-    @Composable
-    private fun BatteryDialog() {
-        AlertDialog(
-            onDismissRequest = { showBattery.value = false },
-            containerColor = ZenCard,
-            title = { Text("Разрешите работу в фоне", color = Color.White, fontSize = 17.sp) },
-            text = {
-                Text("Android сейчас может усыплять Zen ради экономии батареи — и туннель " +
-                    "замирает в кармане, а потом рвётся. Особенно на Xiaomi/HyperOS. " +
-                    "Разрешите Zen работать без ограничений — соединение будет держаться.",
-                    color = ZenGray, fontSize = 13.sp)
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showBattery.value = false
-                    runCatching {
-                        startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            android.net.Uri.parse("package:$packageName")))
-                    }.onFailure {
-                        runCatching { startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                    }
-                }) { Text("РАЗРЕШИТЬ", color = ZenCyan) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBattery.value = false }) { Text("НЕ СЕЙЧАС", color = ZenGray) }
-            }
-        )
-    }
-
-    @Composable
-    private fun TitleDialog() {
-        AlertDialog(
-            onDismissRequest = { showTitleDlg.value = false },
-            containerColor = ZenCard,
-            title = { Text("Надпись сверху", color = Color.White, fontSize = 17.sp) },
-            text = {
-                Column {
-                    Text("ШРИФТ", color = ZenRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    ZEN_TITLE_FONTS.forEachIndexed { i, (name, family) ->
-                        val on = i == titleFont.intValue
-                        Surface(
-                            color = if (on) ZenCyan.copy(alpha = 0.18f) else Color.Transparent,
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                                .clickable { titleFont.intValue = i; prefs.titleFont = i }
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Каждый вариант написан САМИМ собой — иначе
-                                // выбирать пришлось бы вслепую по названию.
-                                Text(
-                                    titleText.value.ifBlank { "ZEN NITRO" },
-                                    color = if (on) ZenCyan else Color.White,
-                                    fontFamily = family, fontSize = 19.sp, maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(name, color = ZenGray, fontSize = 10.sp)
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    Text("РАЗМЕР — ${titleSize.intValue}", color = ZenRed, fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold)
-                    Slider(
-                        value = titleSize.intValue.toFloat(),
-                        onValueChange = { titleSize.intValue = it.toInt() },
-                        onValueChangeFinished = { prefs.titleSize = titleSize.intValue },
-                        valueRange = Prefs.TITLE_MIN.toFloat()..Prefs.TITLE_MAX.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = ZenCyan, activeTrackColor = ZenCyan,
-                            inactiveTrackColor = ZenDivider
-                        )
-                    )
-
-                    Text("СВОЙ ТЕКСТ", color = ZenRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(
-                        value = titleText.value,
-                        onValueChange = {
-                            // Перевод строки в одну строку заголовка не влезет,
-                            // а вставить его из буфера можно легко.
-                            val s = it.replace("\n", " ").take(24)
-                            titleText.value = s; prefs.titleText = s
-                        },
-                        placeholder = { Text("ZEN NITRO", color = ZenGray, fontSize = 13.sp) },
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            color = Color.White, fontSize = 14.sp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = ZenCyan, unfocusedBorderColor = ZenDivider,
-                            cursorColor = ZenCyan
-                        ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                    )
-                    Text("Пусто — вернётся «ZEN NITRO». До 24 знаков.",
-                        color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                }
-            },
-            confirmButton = {
-                Text("ГОТОВО", color = ZenCyan, fontSize = 14.sp,
-                    modifier = Modifier
-                        .clickable { showTitleDlg.value = false }
-                        .padding(horizontal = 12.dp, vertical = 8.dp))
-            },
-            dismissButton = {
-                Text("СБРОСИТЬ", color = ZenGray, fontSize = 14.sp,
-                    modifier = Modifier
-                        .clickable {
-                            titleText.value = ""; prefs.titleText = ""
-                            titleFont.intValue = 0; prefs.titleFont = 0
-                            titleSize.intValue = 30; prefs.titleSize = 30
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp))
-            }
-        )
-    }
-
-    // Кнопка обновления. Её нет вовсе, пока снаружи не появится версия новее.
-    //
-    // Так и просили: «если всё свежее — не надо чтобы её показывало».
-    // Никакого «у вас последняя версия» тут не будет.
-    @Composable
-    private fun UpdateButton() {
-        val rel = update.value ?: return
-        val pct = updProgress.intValue
-        val ready = updReady.value != null
-        val busy = pct != -2
-
-        Surface(
-            color = ZenCyan.copy(alpha = 0.14f),
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.padding(top = 10.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(enabled = !busy) { if (ready) installUpdate() else downloadUpdate() }
-        ) {
-            Row(
-                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    if (ready) Icons.Outlined.Download else Icons.Outlined.FileDownload,
-                    null, tint = ZenCyan, modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    when {
-                        busy && pct >= 0 -> "Качаю… $pct%"
-                        busy -> "Качаю…"
-                        ready -> "Установить ${rel.name}"
-                        else -> "Доступно обновление ${rel.name}"
-                    },
-                    color = ZenCyan, fontSize = 13.sp, maxLines = 1
-                )
-            }
-        }
-        // Что нового — одной строкой и только если это вписали в манифест.
-        if (rel.notes.isNotBlank() && !busy)
-            Text(rel.notes, color = ZenGray, fontSize = 11.sp, maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp, start = 24.dp, end = 24.dp))
-    }
-
-    // Выбор сервера.
-    //
-    // Раньше это был ModalBottomSheet, и он был источником вечных жалоб на
-    // прокрутку: у шторки собственный жест перетаскивания, который спорит с
-    // жестом списка. Тянешь вниз — уезжает не список, а шторка; тянешь вверх —
-    // список залипает, пока шторка не решит, что жест её. Никакими настройками
-    // это до конца не лечится, поэтому шторки больше нет: обычная панель
-    // поверх экрана, единственный скроллируемый элемент — сам список.
-    @Composable
-    @OptIn(ExperimentalFoundationApi::class)
-    private fun ServerPicker() {
-        Box(
-            Modifier.fillMaxSize()
-                .background(Color(0xCC000000))
-                // Тап по затемнению закрывает; клик без ряби, как везде в UI.
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() }, indication = null
-                ) { showPicker.value = false },
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            Surface(
-                color = ZenCard,
-                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f)
-                    // Перехватываем клики, чтобы тап по панели её не закрывал.
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-            ) {
-            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-                Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp),
-                    contentAlignment = Alignment.Center) {
-                    Box(Modifier.width(34.dp).height(4.dp)
-                        .background(Color(0xFF3A3A3F), RoundedCornerShape(2.dp)))
-                }
-                if (engine.intValue == 1) { AwgPickerBody(); return@Column }
-                // ПОКАЗЫВАЕМ ВСЁ, ЧТО ПРИСЛАЛА ПОДПИСКА.
-                //
-                // Раньше список по умолчанию прятал ноды, не ответившие на нашу
-                // пробу, — и это врало. Проба стучится по TCP, а живой сервер
-                // Hysteria2/QUIC на такой стук молчать вправе: провайдер поднял
-                // ноды обратно, человек ходил через них руками, а клиент всё
-                // ещё держал их за мёртвые и не показывал вовсе. Проба — это
-                // подсказка рядом с именем, а не право вычеркнуть сервер.
-                var showAll by remember { mutableStateOf(true) }
-                // Читаем тик: он меняется после замера пинга и заставляет
-                // список перерисоваться с новыми цифрами.
-                @Suppress("UNUSED_EXPRESSION") pingTick.intValue
-                // Молчащие ноды прячем: в списке они выглядели живыми, но при
-                // выборе просто не подключались. ping = -1 — ещё не мерили.
-                val visible = nodes.mapIndexed { i, n -> i to n }
-                    .filter { (_, n) -> showAll || (n.supported() && n.ping < 900 && !n.gone) }
-                val hidden = nodes.size - visible.size
-                // Заголовок — своей строкой, действия — кнопками под ним.
-                // В одну строку при крупном шрифте системы слово «Серверы»
-                // срезалось до «Серверь» (скриншот 31.10).
-                Text("Серверы", color = Color.White, fontSize = 17.sp, maxLines = 1,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp))
-                // Три разные операции — раньше была одна «обновить», и было
-                // непонятно, что она делает: тянет подписки или мерит.
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val pd = pingDone.intValue
-                    ActionChip(if (pd >= 0) "пинг $pd/${pingTotal.intValue}" else "пинг") { repingAll() }
-                    ActionChip(if (probing.value) "проверяю…" else "проверка") { probeActive() }
-                    ActionChip(if (subsLoading.value) "обновляю…" else "обновить") { loadServers() }
-                }
-                // Итог кнопок — две строки, по нажатию целиком. Вердикт проверки
-                // линии бывает в абзац и выталкивал список (09.11: видна одна
-                // нода); полностью он и так лежит в журнале.
-                if (pickerStatus.value.isNotEmpty()) {
-                    var full by remember(pickerStatus.value) { mutableStateOf(false) }
-                    Text(pickerStatus.value, color = ZenGray, fontSize = 12.sp, lineHeight = 15.sp,
-                        maxLines = if (full) 12 else 2,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 20.dp).clickable { full = !full })
-                }
-                // Что можно убрать крестиком разом. Выбранную не трогаем:
-                // убирать сервер, на котором сидишь, — это другое действие.
-                val dead = nodes.filterIndexed { i, n -> i != selected.intValue && removable(n) }
-                val dismissedCount = prefs.dismissedNodes().size
-                // Убрать пачкой — с подтверждением вторым нажатием: одно
-                // случайное касание не должно смести полсписка.
-                var confirmDead by remember { mutableStateOf(false) }
-                LaunchedEffect(confirmDead) {
-                    if (confirmDead) { kotlinx.coroutines.delay(4000); confirmDead = false }
-                }
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        buildString {
-                            append("всего ${visible.size}")
-                            if (hidden > 0 && !showAll) append(" · не отвечают: $hidden — показать")
-                            if (showAll) append(" · показать только рабочие")
-                        },
-                        color = ZenGray, fontSize = 12.sp,
-                        modifier = Modifier.clickable { showAll = !showAll }
-                    )
-                    if (dead.isNotEmpty())
-                        Text(if (confirmDead) "✕ точно убрать ${dead.size}? — ещё раз"
-                             else "✕ убрать мёртвые: ${dead.size}",
-                            color = Color(0xFFE0483C), fontSize = 12.sp,
-                            modifier = Modifier.clickable {
-                                if (confirmDead) { confirmDead = false; dismissNodes(dead) }
-                                else confirmDead = true
-                            })
-                    if (dismissedCount > 0)
-                        Text("вернуть убранные: $dismissedCount", color = ZenCyan, fontSize = 12.sp,
-                            modifier = Modifier.clickable { restoreDismissed() })
-                }
-                if (nodes.isEmpty()) {
-                    Text("Список пуст. Добавьте подписку или конфиг в Настройках.",
-                        color = ZenGray, fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
-                }
-                // weight(1f): список занимает ВСЮ оставшуюся высоту панели.
-                // Раньше стояло heightIn(max = 460.dp) — при длинном списке
-                // получался второй уровень прокрутки внутри уже скроллящейся
-                // шторки, отсюда и «залипает».
-                // Группируем по подписке: из какого источника какой сервер —
-                // видно сразу, без гадания.
-                val groups = visible.groupBy { (_, n) -> n.sub.ifEmpty { "Свои ссылки" } }
-                    // Аварийная группа всегда сверху.
-                    .toList().sortedByDescending { it.first == WL_GROUP }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    groups.forEach { (subName, rows) ->
-                        val isWl = subName == WL_GROUP
-                        // Полка: нажал на подписку — её серверы свернулись.
-                        //
-                        // Сотня нод в одном свитке — это не список, а свиток:
-                        // чтобы добраться до нужной подписки, приходилось
-                        // пролистывать чужие. Открытой держим ту, где лежит
-                        // выбранный сервер, — с ней человек и работает.
-                        val hasSelected = rows.any { (i, _) -> i == selected.intValue }
-                        val open = subOpen[subName] ?: hasSelected
-                        item(key = "hdr:$subName") {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .background(if (isWl) ZenCyan.copy(alpha = 0.12f) else ZenBg)
-                                    .clickable { subOpen[subName] = !open }
-                                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(if (open) "▾" else "▸", color = ZenCyan, fontSize = 13.sp)
-                                Column(Modifier.weight(1f)) {
-                                    Text("  $subName", color = ZenCyan, fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold, maxLines = 1)
-                                    // Панель вместо нод отдала табличку — ноды
-                                    // ниже старые и могут не работать.
-                                    subStubs[subName]?.let { stub ->
-                                        Text("  ⚠ $stub — ноды ниже старые", color = Color(0xFFE87A3A),
-                                            fontSize = 11.sp, maxLines = 2)
-                                    }
-                                    QuotaLine(subName)
-                                }
-                                // На закрытой полке видно, здесь ли выбранный.
-                                if (!open && hasSelected)
-                                    Text("выбран  ", color = ZenCyan, fontSize = 12.sp)
-                                // «Живой» считается нода с ответом, нода, через
-                                // которую туннель уже поднимался, и молчун,
-                                // которого ещё не признали глухим.
-                                // Отвечающая нода считается живой, даже если
-                                // выпала из выдачи: счётчик про работоспособность,
-                                // а не про то, что панель нам показала.
-                                val live = rows.count { (_, n) ->
-                                    n.ping in 1..899 || n.lastOkAt > 0L ||
-                                    (!n.gone && n.quic() && n.silentTries < Node.SILENT_LIMIT) }
-                                Text("$live / ${rows.size}", color = ZenGray, fontSize = 12.sp)
-                            }
-                        }
-                    if (open) items(rows, key = { (i, n) -> "$i|${n.addr}:${n.port}" }) { (i, n) ->
-                        val active = i == selected.intValue
-                        val ok = n.supported()
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .combinedClickable(
-                                    // Долгое нажатие — подписать ноду («🤖 AI»).
-                                    onLongClick = { labelFor.value = n.name }
-                                ) {
-                                    showPicker.value = false
-                                    switchServer(i)      // переключение на лету
-                                }
-                                .background(if (active) ZenCyan.copy(alpha = 0.10f) else Color.Transparent)
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                // Имя — одно на всю ширину, в одну строку без
-                                // переноса по словам. Плашка метки стояла перед
-                                // ним и съедала полстроки: «Германия_A…»,
-                                // «Нидерланды…», а с переносом — один флаг.
-                                // Плашка теперь во второй строке.
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(n.name,
-                                        color = when {
-                                            !ok -> ZenGray
-                                            n.gone && !(n.ping in 1..899 || n.lastOkAt > 0L) -> ZenGray
-                                            active -> ZenCyan
-                                            else -> Color.White
-                                        },
-                                        // До трёх строк: метка живёт ниже, имени ничто не мешает,
-                                        // а длинное «⚡ Умный маршрут (СПб · ЕКБ · НСК)» в
-                                        // одну строку теряло хвост (09.11).
-                                        fontSize = 16.sp, maxLines = 3, lineHeight = 19.sp,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false))
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                nodeLabels.value[n.name]?.let { LabelChip(it, 10) }
-                                Text(
-                                    when {
-                                        // ЖИВАЯ НОДА НЕ БЫВАЕТ «ПРОПАВШЕЙ».
-                                        //
-                                        // «Нет в подписке — сервер лёг?» рядом
-                                        // с честным пингом в 136 мс — это ложь
-                                        // и повод не выбирать рабочий сервер.
-                                        // Пропажа из выдачи и смерть сервера —
-                                        // разные вещи: панель просто перестала
-                                        // отдавать ноду в том шаблоне, который
-                                        // мы спрашиваем, а сервер работает.
-                                        // Говорим ровно то, что знаем.
-                                        n.gone && (n.ping in 1..899 || n.lastOkAt > 0L) ->
-                                            "${n.badge()} · нет в свежей выдаче, но отвечает"
-                                        // ГОВОРИМ ТОЛЬКО ТО, ЧТО ЗНАЕМ.
-                                        //
-                                        // Здесь стояло «НЕТ В ПОДПИСКЕ — сервер
-                                        // лёг?» — две догадки в одной строке, и
-                                        // обе чаще всего неверные. Панель могла
-                                        // просто сменить шаблон выдачи (так у
-                                        // Lunaire разом «пропали» двадцать нод,
-                                        // живых и работающих), а про сервер мы
-                                        // не знаем ничего: он нам не отвечал,
-                                        // вот и всё. Пишем ровно это.
-                                        n.gone -> "${n.badge()} · нет ответа · с ${goneDate(n.goneAt)} не приходит в выдаче"
-                                        !ok -> "${n.badge()} · не поддерживается ядром"
-                                        // У аварийных нод сразу видно, годятся
-                                        // ли они под подмену имени.
-                                        n.whitelistNative() ->
-                                            "⚪ маскируется под ${n.sni.ifEmpty { n.host }}"
-                                        n.wl && n.frontable() -> "${n.badge()} · прикрытие возможно"
-                                        n.wl -> "${n.badge()} · ПРИКРЫТИЕ НЕВОЗМОЖНО"
-                                        // Глухая, но однажды поднялась — самый
-                                        // важный случай: крест на такой ставить
-                                        // нельзя, её просто нечем измерить.
-                                        n.ping < 0 && n.lastOkAt > 0L ->
-                                            "${n.badge()} · не отвечает на пробы, но работала ${goneDate(n.lastOkAt)}"
-                                        n.ping < 0 && n.silentTries >= Node.SILENT_LIMIT ->
-                                            "${n.badge()} · молчит ${n.silentTries}-й замер подряд"
-                                        // IP — раньше имени: не влезет — обрежется
-                                        // имя, а адрес останется виден.
-                                        else -> "${n.badge()} · " +
-                                            (com.zen.blaster.core.Resolver.lastKnown(n.addr)?.let { "$it · " } ?: "") +
-                                            n.addr
-                                    },
-                                    color = when {
-                                        n.gone -> Color(0xFFE87A3A)
-                                        !ok -> Color(0xFFE87A3A)
-                                        n.ping < 0 && n.lastOkAt > 0L -> ZenGray
-                                        n.ping < 0 && n.silentTries >= Node.SILENT_LIMIT ->
-                                            Color(0xFFE0483C)
-                                        n.whitelistNative() -> ZenCyan
-                                        n.wl && n.frontable() -> ZenCyan
-                                        n.wl -> Color(0xFFE87A3A)
-                                        else -> ZenGray
-                                    },
-                                    // Две строки: «нет в свежей выдаче, но
-                                    // отвечает» в одну не влезало и рвалось.
-                                    fontSize = 12.sp, maxLines = 2,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                }
-                            }
-                            Text(
-                                when {
-                                    // Знак ✕ теперь один — у кнопки «убрать»;
-                                    // в колонке пинга он путал бы.
-                                    !ok -> "—"
-                                    // Тильда = цифра приблизительная: сам порт
-                                    // QUIC-ноды молчит, и время померено до
-                                    // соседнего порта того же сервера. Путь тот
-                                    // же, но выдавать это за точный пинг нельзя.
-                                    n.ping in 1..899 ->
-                                        if (n.pingExact) "${n.ping} мс" else "~${n.ping} мс"
-                                    // Пинга нет, но туннель через неё уже
-                                    // поднимался — значит сервер рабочий, и
-                                    // крест на нём ставить нельзя.
-                                    n.ping < 0 && n.lastOkAt > 0L -> "✓ была"
-                                    // Молчит не первый замер подряд — глухая.
-                                    // Раньше здесь стояло слово «QUIC»: оно
-                                    // ничего не говорило и не менялось никогда,
-                                    // сколько бы сервер ни лежал.
-                                    n.ping < 0 && n.silentTries >= Node.SILENT_LIMIT -> "нет"
-                                    // Промолчала первый раз — это ещё ни о чём:
-                                    // бывает от своей же сети. Пробуем дальше.
-                                    n.ping < 0 && n.quic() -> "…"
-                                    else -> "—"
-                                },
-                                color = when {
-                                    !ok -> Color(0xFFE87A3A)
-                                    n.ping in 1..150 -> ZenCyan
-                                    n.ping in 151..399 -> Color(0xFFE8B23A)
-                                    n.ping in 400..899 -> Color(0xFFE87A3A)
-                                    n.ping < 0 && n.lastOkAt > 0L -> ZenCyan
-                                    n.ping < 0 && n.silentTries >= Node.SILENT_LIMIT ->
-                                        Color(0xFFE0483C)
-                                    else -> ZenGray
-                                },
-                                fontSize = 13.sp
-                            )
-                            // Крестик: убрать из списка мёртвую, пропавшую из
-                            // выдачи или неподдерживаемую ноду. Своё касание —
-                            // нажатие по крестику не переключает сервер.
-                            if (!active && removable(n))
-                                Text("✕", color = Color(0xFFE0483C), fontSize = 16.sp,
-                                    modifier = Modifier
-                                        .padding(start = 8.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFE0483C).copy(alpha = 0.12f))
-                                        .clickable { dismissNodes(listOf(n)) }
-                                        .padding(horizontal = 9.dp, vertical = 3.dp))
-                        }
-                        HorizontalDivider(color = ZenDivider, thickness = 0.5.dp)
-                    }
-                    }
-                }
-            }
-            }
-        }
-    }
-
-    // Список профилей Amnezia в той же шторке.
-    @Composable
-    private fun AwgPickerBody() {
-        Text("Профили Amnezia (${awgProfiles.size})", color = Color.White,
-            fontSize = 20.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-        if (awgProfiles.isEmpty()) {
-            Text("Пусто. Настройки → «Импорт конфига Amnezia»: вставьте .conf " +
-                 "или ссылку vpn://, либо откройте файл конфига через «Поделиться».",
-                color = ZenGray, fontSize = 14.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
-        }
-        // Адрес и пинг каждого профиля — по открытию списка, мимо туннеля.
-        // Раньше здесь было только имя хоста: ни IP, ни задержки.
-        LaunchedEffect(awgProfiles.size) {
-            val gentle = prefs.awgRunning || com.zen.blaster.core.NetInfo.snapshot(this@MainActivity).mobile
-            awgProfiles.toList().forEach { p ->
-                launch(kotlinx.coroutines.Dispatchers.IO) {
-                    val ip = if (com.zen.blaster.core.Resolver.isIpLiteral(p.host)) p.host
-                             else com.zen.blaster.core.Resolver.resolve(p.host).orEmpty()
-                    if (ip.isNotEmpty() && ip != p.host) awgIp[p.name] = ip
-                    awgPing[p.name] = com.zen.blaster.core.Subscriptions.estimatePing(ip.ifEmpty { p.host }, p.port, gentle)
-                }
-            }
-        }
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
-            itemsIndexed(awgProfiles) { i, p ->
-                val active = i == selectedAwg.intValue
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable { showPicker.value = false; switchAwg(i) }
-                        .background(if (active) ZenCyan.copy(alpha = 0.10f) else Color.Transparent)
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val ip = awgIp[p.name]; val ms = awgPing[p.name]
-                    Column(Modifier.weight(1f)) {
-                        Text(p.name, color = if (active) ZenCyan else Color.White,
-                            fontSize = 16.sp, maxLines = 1)
-                        Text("${p.badge()} · ${p.host}" + (if (ip != null) " · $ip" else ""),
-                            color = ZenGray, fontSize = 12.sp, maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    }
-                    when {
-                        ms == null -> Text("…", color = ZenGray, fontSize = 13.sp)
-                        ms > 0 -> Text("~$ms мс", color = if (ms < 150) ZenCyan else Color(0xFFE8B03A),
-                            fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
-                        else -> Text("—", color = ZenGray, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
-                    }
-                    Text("удалить", color = Color(0xFFE87A3A), fontSize = 12.sp,
-                        modifier = Modifier.clickable {
-                            // Выбранный профиль — по ИМЕНИ, а не по номеру: удаление
-                            // сдвигает номера. И сохраняем выбор: раньше он правился
-                            // только в памяти, после перезапуска указывал на
-                            // удалённый профиль — «Нет профилей Amnezia» при живом.
-                            val keep = awgProfiles.getOrNull(selectedAwg.intValue)?.name
-                            prefs.removeAwgProfile(i)
-                            awgProfiles.clear(); awgProfiles.addAll(prefs.awgProfiles())
-                            selectedAwg.intValue = awgProfiles.indexOfFirst { it.name == keep }
-                                .let { if (it < 0) 0 else it }
-                            prefs.selectedAwg = selectedAwg.intValue
-                        })
-                }
-                HorizontalDivider(color = ZenDivider, thickness = 0.5.dp)
-            }
-        }
-    }
-
-    @Composable
-    // Подпись вкладки — для экранного чтеца (TalkBack) и для автотеста
-    // ядер на ПК (tools/zen-cores), который находит вкладку по ней.
-    private fun NavIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
-                        active: Boolean, onClick: () -> Unit) {
-        val ringColor = if (connState.intValue == 0) ZenCyan else ZenRed
-        Icon(
-            imageVector = icon, contentDescription = label,
-            tint = if (active) ringColor else ZenGray,
-            modifier = Modifier.size(26.dp).clickable(
-                interactionSource = remember { MutableInteractionSource() }, indication = null
-            ) { onClick() }
-        )
-    }
-
-    // Главный экран — раскладка 1:1 с Amnezia: кольцо по центру,
-    // строка статуса под ним, карточка-шторка сервера снизу.
-    @Composable
-    private fun HomeTab() {
-        val n = nodes.getOrNull(selected.intValue)
-        val awg = awgProfiles.getOrNull(selectedAwg.intValue)
-        val isAwg = engine.intValue == 1
-        val title = if (isAwg) awg?.name ?: "Импортируйте конфиг" else n?.name ?: "Выберите сервер"
-        val subtitle = if (isAwg) awg?.let { "${it.badge()} | ${it.host}" } ?: "нет профилей"
-                       else n?.let { "${it.badge()} | " +
-                           (com.zen.blaster.core.Resolver.lastKnown(it.addr)?.let { ip -> "$ip · " } ?: "") + it.addr }
-                           ?: "нет данных"
-        // БОКОМ ВЫСОТЫ НЕ ХВАТАЕТ. Телефон в альбомной ориентации (или
-        // маленькое окно) — и место под кольцо «всё, что осталось» сжималось
-        // до нуля: 06.11 на Xiaomi Zen четыре раза падал при открытии
-        // («ending radius must be > 0»), воспроизводится поворотом экрана.
-        // Тесно — главная прокручивается, кольцо остаётся своего размера.
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val tight = maxHeight < 520.dp
-            Column(if (tight) Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                   else Modifier.fillMaxSize()) {
-                // Кольцо: центр примерно на 36% высоты, как у Amnezia.
-                // Кнопка обновления живёт вплотную под кольцом и появляется, только
-                // когда обновление действительно есть, — в остальное время колонка
-                // состоит из одного кольца, и оно стоит ровно там же, где стояло.
-                Box(if (tight) Modifier.fillMaxWidth().padding(vertical = 12.dp)
-                    else Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        ConnectRing()
-                        UpdateButton()
-                    }
-                }
-
-                // Строка статуса (у Amnezia тут «Раздельное туннелирование»)
-                StatusRow()
-
-                Spacer(Modifier.height(10.dp))
-                ModeChips()
-
-                Spacer(Modifier.height(14.dp))
-
-                // Нижняя карточка-шторка с сервером — по тапу открывается выбор
-                Surface(
-                    color = ZenCard,
-                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { showPicker.value = true }
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 26.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        // «грабер»
-                        Box(Modifier.width(34.dp).height(4.dp)
-                            .background(Color(0xFF3A3A3F), RoundedCornerShape(2.dp)))
-                        Spacer(Modifier.height(18.dp))
-                        // Метка — строкой над именем: рядом с именем она съедала
-                        // место, и «Каскад NoV-US_AWG 3.0» обрезался до «Каскад NoV-…».
-                        if (!isAwg) n?.let { nodeLabels.value[it.name] }?.let {
-                            LabelChip(it, 13, Modifier)
-                            Spacer(Modifier.height(6.dp))
-                        }
-                        // Имена серверов бывают длинными («Moscow-Czechia HYSTERIA2»).
-                        // Раньше строка в 30sp без переполнения просто вылезала за
-                        // карточку: флаг срезало слева, текст обрубало справа.
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            // Не влезает — уменьшаем шрифт, пока не влезет (не мельче
-                            // 14sp, дальше — многоточие). «🇺🇸 Каскад NoV-US_AWG 3.0»
-                            // при крупном системном шрифте Xiaomi резался на «NoV-US_A…».
-                            val startSize = if (title.length > 18) 22 else 30
-                            var fit by remember(title) { mutableIntStateOf(startSize) }
-                            Text(
-                                title, color = Color.White,
-                                fontSize = fit.sp,
-                                fontWeight = FontWeight.Normal, maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                onTextLayout = { if (it.hasVisualOverflow && fit > 14) fit -= 1 },
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Icon(Icons.Outlined.KeyboardArrowDown, null, tint = Color.White,
-                                modifier = Modifier.size(22.dp))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(subtitle, color = ZenGray, fontSize = 15.sp, maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 20.dp))
-                    }
-                }
-            }
-        }
-    }
-
-    // Скорость / пинг / режим — живые цифры из ядра.
-    @Composable
-    private fun StatusRow() {
-        val down by Stats.down.collectAsState()
-        val up by Stats.up.collectAsState()
-        // Показываем «прибитый» пинг, а не каждый замер сторожа — см. Stats.feedPing.
-        val ping by Stats.shownPing.collectAsState()
-        val stage by Stats.stage.collectAsState()
-        val blocked by Stats.blocked.collectAsState()
-        val connected = connState.intValue == 2
-        val c = if (connState.intValue == 0) ZenCyan else ZenRed
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Блокировку показываем ПЕРВОЙ. Иначе её перекрыла бы ветка
-            // «подключено»: состояние подключения при падении туннеля ещё
-            // не сброшено, и человек видел бы бодрые нули скорости вместо
-            // объяснения, почему сети нет.
-            if (blocked) {
-                Icon(Icons.Outlined.Shield, null, tint = ZenRed, modifier = Modifier.size(16.dp))
-                Text("  Трафик заблокирован — туннель лежит", color = ZenRed, fontSize = 14.sp)
-            } else if (connState.intValue == 1) {
-                // Пока крутится кольцо — показываем, что именно проверяется.
-                // Цифры рисуем тут же: строка не должна «схлопываться» в пустоту.
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stage.ifEmpty { "Запускаю…" }, color = ZenGray, fontSize = 14.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text("↓ ${Stats.fmtSpeed(down)}   ↑ ${Stats.fmtSpeed(up)}   " +
-                         (if (ping >= 0) "$ping мс" else "— мс"),
-                        color = ZenGray, fontSize = 12.sp)
-                }
-            } else if (connected) {
-                Icon(Icons.Outlined.ArrowDownward, null, tint = c, modifier = Modifier.size(16.dp))
-                Text(" ${Stats.fmtSpeed(down)}", color = Color.White, fontSize = 14.sp)
-                Spacer(Modifier.width(16.dp))
-                Icon(Icons.Outlined.ArrowUpward, null, tint = c, modifier = Modifier.size(16.dp))
-                Text(" ${Stats.fmtSpeed(up)}", color = Color.White, fontSize = 14.sp)
-                Spacer(Modifier.width(16.dp))
-                Text(if (ping >= 0) "$ping мс" else "— мс", color = ZenGray, fontSize = 14.sp)
-            } else {
-                Icon(Icons.Outlined.Shield, null, tint = ZenGray, modifier = Modifier.size(16.dp))
-                Text(
-                    "  " + when {
-                        prefs.vpnEnabled && prefs.dpiEnabled -> "VPN + DPI-щит"
-                        prefs.vpnEnabled && tunMode.value == "proxy" -> "Режим прокси"
-                        prefs.vpnEnabled && tunMode.value == "tun_proxy" -> "Режим VPN + прокси"
-                        prefs.vpnEnabled -> "Режим VPN"
-                        prefs.dpiEnabled -> "Режим DPI-щита"
-                        else -> "Режим не выбран"
-                    },
-                    color = ZenGray, fontSize = 14.sp
-                )
-            }
-        }
-
-        // Строка «фактический выход … · проверить утечки» жила здесь и была
-        // убрана по просьбе оператора: главный экран — это кнопка, режим и
-        // сервер, а справка о выходе на нём лишняя. Сама проверка никуда не
-        // делась — она в настройках, в разделе «Защита и роутинг», и на
-        // вкладке журнала кнопкой «утечки».
-    }
-
-    @Composable
-    private fun ConnectRing() {
-        val state = connState.intValue
-
-        // ЦВЕТ КНОПКИ: покой = аква; подключение = плавный морф аква → кровь за 5с
-        // (пока крутится комета); подключено = красный. Отключение = обратно в акву.
-        val ringColor by animateColorAsState(
-            targetValue = if (state == 0) ZenCyan else ZenRed,
-            animationSpec = tween(durationMillis = if (state == 1) 5000 else 500, easing = LinearEasing),
-            label = "ringColor"
-        )
-
-        // Анимации крутим ТОЛЬКО когда они видны.
-        // Раньше обе висели постоянно: комета перерисовывала Canvas ~130 раз в
-        // секунду даже в покое и под открытой шторкой серверов — из-за этого
-        // список и подтормаживал при прокрутке.
-        val angle = if (state == 1) {
-            // Быстрое вращение, как у Amnezia: ~2.2 оборота в секунду.
-            val spin = rememberInfiniteTransition(label = "spin")
-            spin.animateFloat(0f, 360f,
-                infiniteRepeatable(tween(450, easing = LinearEasing)), label = "angle").value
-        } else 0f
-
-        val glowPulse = if (state == 2) {
-            val pulse = rememberInfiniteTransition(label = "pulse")
-            pulse.animateFloat(0.35f, 0.75f,
-                infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "glow").value
-        } else 0.5f
-
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(250.dp).clickable(
-                interactionSource = remember { MutableInteractionSource() }, indication = null
-            ) { toggle() }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val w = 3.dp.toPx()                       // тонкое кольцо, как у Amnezia
-                val r = size.minDimension / 2f - 12.dp.toPx()
-                // ВЫЛЕТ 06.11 (4 раза, Xiaomi): «ending radius must be > 0».
-                // Холст кольца сжимается, когда экрану тесно — клавиатура в
-                // окне метки или надписи поверх главной, окно поменьше, — и
-                // при высоте меньше 24dp радиус уходил в ноль и минус, а
-                // RadialGradient с таким радиусом роняет всё приложение.
-                // Нечего рисовать — не рисуем.
-                if (r <= 1f) return@Canvas
-
-                // Тонкий плотный ореол вплотную к кольцу (как у Amnezia),
-                // а не широкое размытое пятно.
-                val glowAlpha = when (state) { 2 -> 0.30f + glowPulse * 0.22f; 1 -> 0.34f; else -> 0.22f }
-                val gr = r * 1.13f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.865f to Color.Transparent,
-                        0.925f to ringColor.copy(alpha = glowAlpha),
-                        1f to Color.Transparent,
-                        center = center, radius = gr
-                    ),
-                    radius = gr, center = center
-                )
-
-                if (state == 1) {
-                    // Тусклая база + яркая вращающаяся дуга (механика Amnezia).
-                    drawCircle(ringColor.copy(alpha = 0.25f), r, center, style = Stroke(w))
-                    rotate(degrees = angle, pivot = center) {
-                        // Короткая дуга с затухающим хвостом — вращение хорошо читается.
-                        drawArc(
-                            brush = Brush.sweepGradient(
-                                0.00f to Color.Transparent,
-                                0.28f to ringColor.copy(alpha = 0.55f),
-                                0.38f to ringColor,
-                                0.40f to Color.Transparent,
-                                1.00f to Color.Transparent,
-                                center = center
-                            ),
-                            startAngle = -90f, sweepAngle = 360f, useCenter = false,
-                            topLeft = Offset(center.x - r, center.y - r),
-                            size = Size(r * 2, r * 2),
-                            style = Stroke(width = w * 1.4f, cap = StrokeCap.Round)
-                        )
-                    }
-                } else {
-                    // Сплошное кольцо.
-                    drawCircle(ringColor, r, center, style = Stroke(w))
-                }
-            }
-            // ЧЕСТНОЕ «ПОДКЛЮЧЕНО».
-            //
-            // Служба говорит «туннель поднят» — но сторож мог в это время
-            // переподключаться, а нода — не принимать соединение. 01.11.2026,
-            // Realme: весь день на кольце горело «Подключено» при 0 Б/с и
-            // 1989 возвратах. Стадия сторожа — в Stats.stage, по ней и судим.
-            val stage by com.zen.blaster.core.Stats.stage.collectAsState()
-            val dead = state == 2 && stage.startsWith("Нода не принимает")
-            val noNet = state == 2 && stage.startsWith("Нет сети")
-            val silent = state == 2 && stage.startsWith("Канал молчит")
-            val udpCut = state == 2 && stage.startsWith("Оператор режет UDP")
-            val ipCut = state == 2 && stage.startsWith("Оператор режет адрес")
-            val shaky = state == 2 && !dead && (stage.startsWith("Переподключаюсь") ||
-                stage.startsWith("Поднимаю ядро") || stage.startsWith("Проверяю канал") || noNet || silent)
-            val label = when {
-                dead -> "Нет связи"
-                noNet -> "Нет сети"
-                silent -> "Связь пропала…"
-                udpCut -> "UDP режут"
-                ipCut -> "Адрес режут"
-                shaky -> "Переподключаюсь…"
-                state == 2 -> "Подключено"
-                state == 1 -> "Подключение…"
-                else -> "Подключиться"
-            }
-            // НАДПИСЬ — ВНУТРИ КОЛЬЦА. «Переподключаюсь…» при крупном шрифте
-            // системы (Xiaomi) вылезала за кольцо (09.11). Ширина — по
-            // внутреннему диаметру; не влезает — шрифт меньше, пока не влезет.
-            var fit by remember(label) { mutableIntStateOf(if (shaky) 22 else 26) }
-            Text(
-                label,
-                color = when {
-                    dead || shaky -> Color(0xFFE87A3A)
-                    state == 2 -> ringColor
-                    else -> Color.White
-                },
-                fontWeight = FontWeight.Normal, fontSize = fit.sp,
-                maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
-                onTextLayout = { if (it.hasVisualOverflow && fit > 12) fit -= 1 },
-                modifier = Modifier.widthIn(max = 180.dp)
-            )
-        }
-    }
-
-    // Выбор ядра и всё, что относится к режиму Amnezia.
-    @Composable
-    private fun EngineSection() {
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-            listOf(
-                0 to "sing-box + Xray",
-                1 to "Amnezia (AWG)"
-            ).forEach { (id, label) ->
-                Surface(
-                    color = if (engine.intValue == id) ZenRed.copy(alpha = 0.30f) else ZenCard,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.weight(1f).padding(end = 6.dp).clickable {
-                        if (engine.intValue != id) {
-                            engine.intValue = id; prefs.engine = id
-                            if (connState.intValue != 0) {
-                                log("🔄 Смена ядра — переподключаюсь…")
-                                stopTunnel()
-                                lifecycleScope.launch {
-                                    kotlinx.coroutines.delay(900); toggleConnect(force = true)
-                                }
-                            }
-                        }
-                    }
-                ) {
-                    Text(label, color = Color.White, fontSize = 13.sp,
-                        modifier = Modifier.padding(10.dp))
-                }
-            }
-        }
-        val awgCoreVer = androidx.compose.runtime.remember(engine.intValue) {
-            com.zen.blaster.core.CoreModules.active(this@MainActivity, com.zen.blaster.core.CoreModules.AWG)
-                ?.version?.let { "$it (модуль)" } ?: com.zen.blaster.core.AmneziaCore.BUILD
-        }
-        Text(
-            if (engine.intValue == 1)
-                "протоколы Amnezia: WireGuard, AWG 1.5, 2.0 и 3 (Jc/S/H/I, защита заголовков), " +
-                "ядро amneziawg-go $awgCoreVer"
-            else "VLESS (Reality/Vision/WS/gRPC/XHTTP/mKCP), Hysteria2, TUIC, Trojan, Shadowsocks",
-            color = ZenGray, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
-        )
-
-        if (engine.intValue == 1) {
-            Spacer(Modifier.height(14.dp))
-            Text("ИМПОРТ КОНФИГА AMNEZIA", color = ZenRed, fontWeight = FontWeight.Bold)
-            var text by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = text, onValueChange = { text = it },
-                placeholder = { Text("вставьте .conf или ссылку vpn://…", color = ZenGray, fontSize = 12.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 200.dp)
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                Button(
-                    onClick = { if (text.isNotBlank()) { importAwg(text); text = "" } },
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenRed)
-                ) { Text("ДОБАВИТЬ", color = Color.White, fontSize = 13.sp) }
-                Button(
-                    onClick = {
-                        val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        val s = cb.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()
-                        if (s.isNullOrBlank()) log("⚠️ Буфер обмена пуст") else importAwg(s)
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenCard)
-                ) { Text("ИЗ БУФЕРА", color = Color.White, fontSize = 13.sp) }
-            }
-
-            val p = awgProfiles.getOrNull(selectedAwg.intValue)
-            if (p != null) {
-                Spacer(Modifier.height(10.dp))
-                Text("АКТИВНЫЙ ПРОФИЛЬ", color = ZenRed, fontWeight = FontWeight.Bold)
-                Text(
-                    "${p.name}\n${p.badge()} · ${p.endpoint}\n" +
-                    "маскировка: " + (if (p.junk.isEmpty()) "нет (чистый WireGuard)"
-                                      else p.junk.entries.joinToString(" ") { "${it.key}=${it.value}" }),
-                    color = ZenGray, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-        }
-    }
-
-    @Composable
-    private fun SettingsTab() {
-        val scroll = rememberScrollState()
-        // Пришли с надписи «Доступно обновление ядер» — сразу к раскрытой
-        // карточке «Ядра» (она в самом низу; 09.12.2026 человек её искал).
-        LaunchedEffect(jumpToCores.value) {
-            if (!jumpToCores.value) return@LaunchedEffect
-            kotlinx.coroutines.delay(300)   // вкладка разложилась, карточка раскрылась
-            scroll.animateScrollTo(coresTop.coerceIn(0, scroll.maxValue))
-            jumpToCores.value = false
-        }
-        Column(Modifier.fillMaxSize().padding(20.dp).verticalScroll(scroll)) {
-            Text("НАСТРОЙКИ", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-
-            SetGroup("ЯДРО")
-            SetCard(Icons.Outlined.Bolt, "Ядро туннеля", "sing-box + Xray или Amnezia", startOpen = true) { EngineSection() }
-
-            SetGroup("СЕРВЕРЫ")
-            // Перенос между обычной и стелс-версией (core/Transfer): у стелс-версии свои,
-            // пустые данные — «куда пропали все мои ноды» (26.11).
-            SetCard(Icons.Outlined.Hub, "Перенос в ${com.zen.blaster.core.Transfer.targetName}",
-                "подписки, профили Amnezia и настройки — одним нажатием") {
-                Text("📦 Перенести всё в ${com.zen.blaster.core.Transfer.targetName}", color = ZenCyan, fontSize = 14.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { sendTransfer() }.padding(vertical = 10.dp))
-                Text("Вторая версия Zen — отдельное приложение со своими данными. Перенос добавит ей ваши подписки " +
-                    "и профили Amnezia (что там уже есть — останется). Принять может только Zen с той же подписью.",
-                    color = ZenGray, fontSize = 11.sp)
-            }
-            SetCard(Icons.Outlined.Hub, "Выбор сервера", "ноды по подпискам, нажми — выбрать") {
-            // Тот же принцип, что и в нижнем списке: сперва подписка, под ней
-            // её серверы. Иначе сотня нод сливается в кашу.
-            nodes.withIndex()
-                .groupBy { (_, n) -> n.sub.ifEmpty { "Свои ссылки" } }
-                .forEach { (subName, rows) ->
-                    val live = rows.count { (_, n) -> n.ping in 1..899 || n.lastOkAt > 0L ||
-                        (n.quic() && n.silentTries < Node.SILENT_LIMIT) }
-                    // Подписка — это полка, и она закрыта, пока её не откроют.
-                    //
-                    // Раньше все сотни нод вываливались списком разом, и до
-                    // остальных настроек приходилось листать минуту. Открытой
-                    // держим ту полку, где лежит выбранный сервер, — чтобы,
-                    // зайдя в настройки, человек сразу видел, на чём сидит.
-                    val hasSelected = rows.any { (i, _) -> i == selected.intValue }
-                    val open = subOpen[subName] ?: hasSelected
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp)
-                            .clickable { subOpen[subName] = !open },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(if (open) "▾" else "▸", color = ZenCyan, fontSize = 13.sp)
-                        Column(Modifier.weight(1f)) {
-                            Text("  $subName", color = ZenCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            QuotaLine(subName)
-                        }
-                        // На закрытой полке видно, что внутри: сколько живых из
-                        // скольких и не здесь ли выбранный сервер.
-                        if (!open && hasSelected)
-                            Text("выбран  ", color = ZenRed, fontSize = 12.sp)
-                        Text("$live / ${rows.size}", color = ZenGray, fontSize = 12.sp)
-                    }
-                    if (open) rows.forEach { (i, n) ->
-                        Surface(
-                            color = if (i == selected.intValue) ZenRed.copy(alpha = 0.25f) else ZenCard,
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable {
-                                // Как в шторке выбора: при живом туннеле —
-                                // сразу на эту ноду, иначе экран показал бы
-                                // одну ноду, а туннель шёл бы через другую.
-                                switchServer(i)
-                            }) {
-                            Text(n.display(), color = Color.White, fontSize = 13.sp,
-                                modifier = Modifier.padding(10.dp))
-                        }
-                    }
-                }
-            Button(onClick = { loadServers() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ZenRed)) {
-                Text("ОБНОВИТЬ И ЗАГРУЗИТЬ СЕРВЕРЫ", color = Color.White)
-            }
-            Button(onClick = { autoSelectBest() }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ZenCyan)) {
-                Text("🚀 НАЙТИ ЛУЧШИЙ (по пингу)", color = Color.Black)
-            }
-
-            // ---------- ПОДПИСКИ И КОНФИГИ ----------
-            }
-            SetCard(Icons.Outlined.CloudSync, "Подписки и конфиги", "добавить, обновить, убрать") {
-
-            var subs by remember { mutableStateOf(prefs.subscriptions()) }
-            subs.forEachIndexed { i, s ->
-                Surface(color = ZenCard, shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(s.name, color = Color.White, fontSize = 14.sp, maxLines = 1)
-                            Text(s.url.take(46) + if (s.url.length > 46) "…" else "",
-                                color = ZenGray, fontSize = 11.sp, maxLines = 1)
-                        }
-                        Text("удалить", color = ZenRed, fontSize = 13.sp,
-                            modifier = Modifier.clickable {
-                                prefs.removeSubscription(s.url)
-                                subs = prefs.subscriptions()
-                                dropSubNodes(s.name, "Подписка «${s.name}»")
-                                loadServers()
-                            })
-                    }
-                }
-            }
-            if (subs.isEmpty())
-                Text("Пока пусто. Вставьте ссылку подписки или конфиг ниже.",
-                    color = ZenGray, fontSize = 12.sp)
-
-            var input by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                placeholder = { Text("https://… или vless:// hysteria2:// trojan:// ss:// tuic://",
-                    color = ZenGray, fontSize = 12.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ZenCyan, unfocusedBorderColor = ZenDivider,
-                    cursorColor = ZenCyan
-                ),
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                Button(
-                    onClick = {
-                        // Можно вставить сразу пачку строк — добавляем каждую.
-                        val lines = input.split('\n', '\r')
-                            .map { it.trim() }.filter { it.isNotEmpty() }
-                        if (lines.isEmpty()) return@Button
-                        var added = 0
-                        for (raw in lines) {
-                            val name = when {
-                                raw.contains('#') ->
-                                    runCatching { java.net.URLDecoder.decode(raw.substringAfterLast('#'), "UTF-8") }
-                                        .getOrDefault("Конфиг")
-                                raw.startsWith("http") ->
-                                    runCatching { java.net.URI(raw).host }.getOrNull() ?: "Подписка"
-                                else -> "Конфиг"
-                            }.take(40)
-                            if (prefs.addSubscription(name, raw)) added++
-                        }
-                        subs = prefs.subscriptions()
-                        input = ""
-                        log(if (added > 0) "➕ Добавлено записей: $added" else "• Эти ссылки уже есть в списке")
-                        loadServers()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenCyan),
-                    modifier = Modifier.weight(1f)
-                ) { Text("ДОБАВИТЬ", color = Color.Black) }
-
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        val cb = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        val t = cb.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                        if (t.isNotBlank()) input = t.trim() else log("⚠️ Буфер обмена пуст")
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("ИЗ БУФЕРА", color = ZenCyan) }
-            }
-            Text("Поддерживаются подписки (http/https) и прямые конфиги. Можно вставить несколько строк.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-
-            }
-            SetGroup("ОБХОД БЛОКИРОВОК")
-            SetCard(Icons.Outlined.Layers, "Режим работы", "VPN, DPI-щит, прокси") {
-            ToggleRow("VPN (сервер из списка, меняет IP)", prefs.vpnEnabled) { prefs.vpnEnabled = it }
-            ToggleRow("DPI-щит Zen (обход без VPN)", prefs.dpiEnabled) { prefs.dpiEnabled = it }
-            Text(
-                "Оба сразу = «Режим БОГА»: VPN-хендшейк прячется за щитом. " +
-                "Конфликта нет — туннель один (его держит ядро), щит работает как локальный SOCKS.",
-                color = ZenGray, fontSize = 11.sp
-            )
-
-            }
-            SetCard(Icons.Outlined.FilterAlt, "Стратегия обхода DPI", "как щит режет приветствие") {
-            var stratSel by remember { mutableIntStateOf(prefs.dpiStrategy) }
-            com.zen.blaster.core.ByeDpi.STRATEGIES.forEachIndexed { i, s ->
-                Surface(color = if (i == stratSel) ZenCyan.copy(alpha = 0.22f) else ZenCard,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable {
-                        stratSel = i; prefs.dpiStrategy = i
-                    }) {
-                    Text(s.name, color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
-                }
-            }
-            Text("Не открывается сайт — смени стратегию. Щит сам перебирает приёмы внутри стратегии и запоминает удачный для каждого адреса.", color = ZenGray, fontSize = 11.sp)
-            ToggleRow("Старый движок ByeDPI — если с нашим щитом что-то не открывается", prefs.dpiLegacy) { prefs.dpiLegacy = it }
-
-            }
-            SetCard(Icons.Outlined.Shield, "Броня от детекта", "отпечаток, шум, ритм проверок") {
-            ToggleRow("Маскировка туннеля под обычный HTTPS", prefs.armor) { prefs.armor = it }
-            Text(
-                "Оператор ловит не VPN, а сам ФАКТ туннеля — и душит абонента. Броня прячет признаки:\n" +
-                "• TLS-отпечаток меняется каждую сессию (ломает JA3/JA4-профиль)\n" +
-                "• padding ломает анализ размеров и равномерности пакетов\n" +
-                "• xudp прячет UDP-паттерн, IPv6 выключен (утечка выдаёт туннель)\n" +
-                "• фрагментация ClientHello — включите DPI-щит, её делает он",
-                color = ZenGray, fontSize = 11.sp
-            )
-
-            }
-            SetCard(Icons.Outlined.AddLink, "Добавить сервер ссылкой", "vless://, hy2://, vpn:// и другие") {
-            var link by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = link, onValueChange = { link = it },
-                placeholder = { Text("vless://…  hysteria2://…  ss://…", color = ZenGray, fontSize = 12.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                Button(
-                    onClick = {
-                        val v = link.trim()
-                        if (v.contains("://")) {
-                            prefs.addManualLink(v); link = ""
-                            log("➕ Ссылка добавлена, обновляю список"); loadServers()
-                        } else log("❌ Это не похоже на ссылку сервера")
-                    },
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenRed)
-                ) { Text("ДОБАВИТЬ", color = Color.White, fontSize = 13.sp) }
-                Button(
-                    onClick = {
-                        val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        val s = cb.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()?.trim()
-                        if (s.isNullOrEmpty() || !s.contains("://")) log("⚠️ В буфере нет ссылки")
-                        else { prefs.addManualLink(s); log("➕ Из буфера добавлено"); loadServers() }
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenCard)
-                ) { Text("ИЗ БУФЕРА", color = Color.White, fontSize = 13.sp) }
-            }
-            // «Свои ссылки» — раньше их можно было только добавить. Список
-            // копился, мёртвые ноды оставались в нём навсегда и каждый раз
-            // тормозили обновление подписок, а убрать их было нечем.
-            var mine by remember { mutableStateOf(prefs.manualLinks()) }
-            if (mine.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("Свои ссылки: ${mine.size}", color = ZenGray, fontSize = 11.sp,
-                        modifier = Modifier.weight(1f))
-                    Text("удалить все", color = ZenRed, fontSize = 12.sp,
-                        modifier = Modifier.clickable {
-                            mine.forEach { prefs.removeManualLink(it) }
-                            mine = prefs.manualLinks()
-                            dropSubNodes("Свои ссылки", "Вкладка «Свои ссылки»")
-                            log("🗑 Вкладка «Свои ссылки» очищена")
-                            loadServers()
-                        })
-                }
-                mine.forEach { l ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(l.take(44) + if (l.length > 44) "…" else "",
-                            color = ZenGray, fontSize = 11.sp, maxLines = 1,
-                            modifier = Modifier.weight(1f))
-                        Text("удалить", color = Color(0xFFE87A3A), fontSize = 11.sp,
-                            modifier = Modifier.clickable {
-                                prefs.removeManualLink(l)
-                                mine = prefs.manualLinks()
-                                if (mine.isEmpty()) dropSubNodes("Свои ссылки", "Последняя своя ссылка")
-                                log("🗑 Ссылка удалена")
-                                loadServers()
-                            })
-                    }
-                }
-            }
-
-            }
-            SetCard(Icons.Outlined.Speed, "Разгон Hysteria2", "Brutal или BBR") {
-            var boost by remember { mutableStateOf(prefs.hyBoost) }
-            var hDown by remember { mutableStateOf(prefs.hyDownMbps.toString()) }
-            var hUp by remember { mutableStateOf(prefs.hyUpMbps.toString()) }
-            ToggleRow("Держать темп (режим Brutal)", boost) { boost = it; prefs.hyBoost = it }
-            if (boost) {
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    OutlinedTextField(
-                        value = hDown,
-                        onValueChange = {
-                            hDown = it.filter { c -> c.isDigit() }.take(5)
-                            hDown.toIntOrNull()?.let { v -> prefs.hyDownMbps = v }
-                        },
-                        label = { Text("приём, Мбит/с", color = ZenGray, fontSize = 11.sp) },
-                        textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).padding(end = 6.dp)
-                    )
-                    OutlinedTextField(
-                        value = hUp,
-                        onValueChange = {
-                            hUp = it.filter { c -> c.isDigit() }.take(5)
-                            hUp.toIntOrNull()?.let { v -> prefs.hyUpMbps = v }
-                        },
-                        label = { Text("отдача, Мбит/с", color = ZenGray, fontSize = 11.sp) },
-                        textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            Text(
-                "Без заданных скоростей Hysteria2 работает на BBR: при потере пакетов честно " +
-                "сбавляет темп. На мобильной сети потери есть всегда — отсюда и вечное " +
-                "«еле ползёт». Заданные значения включают режим Brutal: ядро держит заявленный " +
-                "темп, не отступая на каждую потерю.\n\n" +
-                "Важно: ставить БОЛЬШЕ реального канала нельзя — станет только хуже, клиент " +
-                "начнёт забивать канал и топить сам себя. Ставьте примерно свою реальную " +
-                "скорость или чуть ниже. Часть серверов такие заявки игнорирует — тогда " +
-                "останется BBR, вреда не будет.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-            )
-
-            }
-            SetGroup("БЕЛЫЕ СПИСКИ")
-            SetCard(Icons.Outlined.VerifiedUser, "Аварийные серверы", "ноды на день белых списков") {
-            Text(
-                "Отдельный арсенал: эти ноды идут первой группой в списке и получают " +
-                "собственный, максимально консервативный набор параметров — отпечаток chrome, " +
-                "обычный TLS вместо QUIC, только IPv4, одна длинная сессия вместо пачки " +
-                "коротких, без цепочки через DPI-щит. Скорость приносится в жертву " +
-                "проходимости: под белым списком у нас один выстрел.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp)
-            )
-            var wlLink by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = wlLink, onValueChange = { wlLink = it },
-                placeholder = { Text("ссылка ноды или подписки для аварий", color = ZenGray, fontSize = 12.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                Button(
-                    onClick = {
-                        val v = wlLink.trim()
-                        if (v.contains("://")) {
-                            prefs.addWlLink(v); wlLink = ""
-                            log("⚪ Добавлено в аварийный арсенал"); loadServers()
-                        } else log("❌ Это не похоже на ссылку")
-                    },
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenRed)
-                ) { Text("В АВАРИЙНЫЕ", color = Color.White, fontSize = 13.sp) }
-                Button(
-                    onClick = {
-                        val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        val s = cb.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()?.trim()
-                        if (s.isNullOrEmpty() || !s.contains("://")) log("⚠️ В буфере нет ссылки")
-                        else { prefs.addWlLink(s); log("⚪ Из буфера в аварийные"); loadServers() }
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenCard)
-                ) { Text("ИЗ БУФЕРА", color = Color.White, fontSize = 13.sp) }
-            }
-            prefs.wlLinks().forEach { l ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(l.take(46) + if (l.length > 46) "…" else "",
-                        color = ZenGray, fontSize = 11.sp, maxLines = 1,
-                        modifier = Modifier.weight(1f))
-                    Text("удалить", color = Color(0xFFE87A3A), fontSize = 11.sp,
-                        modifier = Modifier.clickable {
-                            prefs.removeWlLink(l)
-                            if (prefs.wlLinks().isEmpty()) dropSubNodes(WL_GROUP, "Белый список")
-                            loadServers()
-                        })
-                }
-            }
-            // Сразу показываем, сколько из них реально годится под подмену.
-            val wlNodes = nodes.filter { it.wl }
-            if (wlNodes.isNotEmpty()) {
-                val good = wlNodes.count { it.frontable() }
-                Text(
-                    "В арсенале ${wlNodes.size}, прикрытие возможно у $good." +
-                    if (good < wlNodes.size)
-                        " Остальные — Reality или голый TCP: у них имя подменить нельзя."
-                    else "",
-                    color = if (good > 0) ZenCyan else Color(0xFFE87A3A),
-                    fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-
-            }
-            SetCard(Icons.Outlined.Policy, "Обход белых списков", "прикрытие разрешённым доменом") {
-            var wl by remember { mutableStateOf(prefs.whitelistMode) }
-            var wlDomain by remember { mutableStateOf(prefs.whitelistDomain) }
-            ToggleRow("Прикрываться разрешённым доменом", wl) { wl = it; prefs.whitelistMode = it }
-            if (wl) {
-                OutlinedTextField(
-                    value = wlDomain,
-                    onValueChange = { wlDomain = it; prefs.whitelistDomain = it.trim() },
-                    placeholder = { Text("www.gosuslugi.ru", color = ZenGray, fontSize = 12.sp) },
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("CDN VK", color = ZenGray, fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 6.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    listOf("sun9-1.userapi.com", "vk.com", "vkvideo.ru").forEach { d ->
-                        Text(d, color = ZenCyan, fontSize = 11.sp,
-                            modifier = Modifier.padding(end = 12.dp)
-                                .clickable { wlDomain = d; prefs.whitelistDomain = d })
-                    }
-                }
-                Text("CDN Яндекс", color = ZenGray, fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    listOf("yastatic.net", "avatars.mds.yandex.net", "mc.yandex.ru").forEach { d ->
-                        Text(d, color = ZenCyan, fontSize = 11.sp,
-                            modifier = Modifier.padding(end = 12.dp)
-                                .clickable { wlDomain = d; prefs.whitelistDomain = d })
-                    }
-                }
-            }
-            Text(
-                "Прикрываться лучше раздатчиками статики VK и Яндекса: картинки, скрипты и " +
-                "видео с этих адресов ходят у всех и постоянно, поэтому такой трафик вопросов " +
-                "не вызывает.\n\n" +
-                "Когда оператор рубит всё, кроме списка разрешённых сайтов, наружу проходит " +
-                "только то, что ВЫГЛЯДИТ походом на разрешённый домен. Имя сайта DPI читает из " +
-                "открытой части TLS-приветствия (SNI) и из заголовка Host — их и подменяем, " +
-                "соединяясь при этом с настоящим адресом сервера.\n\n" +
-                "Главная граница: это работает, когда оператор фильтрует по ИМЕНИ сайта. " +
-                "Если он режет по списку разрешённых IP-адресов, подмена имени не поможет " +
-                "ничем — пакет просто не выйдет за пределы сети. Проверяется быстро: если " +
-                "с прикрытием не поднимается ни одна нода, значит фильтр по адресам.\n\n" +
-                "Честно о границах: лучше всего работает на WS и XHTTP через CDN. " +
-                "Reality не подменяется — там имя жёстко связано с настройкой сервера, " +
-                "да он и так маскируется под чужой сайт. При подмене проверка имени в " +
-                "сертификате отключается (шифрование остаётся) — иначе рукопожатие не пройдёт.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-            )
-
-            }
-            SetGroup("СЕТЬ")
-            SetCard(Icons.Outlined.Router, "Режим туннеля", "TUN + прокси, только TUN или только прокси") {
-            // РЕЖИМ ТУННЕЛЯ — как у INCY: TUN + прокси / только TUN / только прокси.
-            val mode = tunMode.value
-            var authOn by remember { mutableStateOf(prefs.localAuth) }
-            var creds by remember { mutableStateOf(prefs.localUser to prefs.localPass) }
-            fun reconnectIfUp() {
-                if (connState.intValue == 0) return
-                log("🔄 Режим прокси изменён — переподключаюсь…")
-                stopTunnel()
-                lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
-            }
-            TUNNEL_MODES.forEach { (k, title, sub) ->
-                ModeOption(title, sub, mode == k) { switchTunnelMode(k) }
-            }
-            if (mode != "tun") {
-                HorizontalDivider(color = ZenDivider, modifier = Modifier.padding(vertical = 10.dp))
-                Text("ЛОКАЛЬНЫЙ ПРОКСИ · SOCKS5 + HTTP", color = ZenGray, fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                CopyRow("Адрес", "127.0.0.1")
-                CopyRow("Порт", "${Prefs.PROXY_PORT}")
-                ToggleRow("SOCKS5 авторизация — логин и пароль на прокси: без них любое приложение " +
-                    "на телефоне может сходить через него и узнать, что включён VPN", authOn) {
-                    authOn = it; prefs.localAuth = it; reconnectIfUp() }
-                if (authOn) {
-                    CopyRow("Логин", creds.first)
-                    CopyRow("Пароль", creds.second, secret = true)
-                    Text("↻  Сбросить логин и пароль", color = ZenCyan, fontSize = 13.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                            prefs.resetLocalCreds(); creds = prefs.localUser to prefs.localPass
-                            log("🔑 Новый логин и пароль локального прокси"); reconnectIfUp()
-                        }.padding(vertical = 8.dp))
-                }
-                Text(
-                    if (mode == "proxy")
-                        "Системный VPN не поднимается, значка ключа нет. Прокси прописывается вручную " +
-                        "в приложении (браузер, Telegram, Termux); остальной трафик телефона идёт напрямую."
-                    else "Весь телефон идёт через VPN, а приложения, которые умеют прокси (Telegram, " +
-                        "браузеры, Termux), могут ходить и через 127.0.0.1:${Prefs.PROXY_PORT} — в ту же ноду. " +
-                        "Раздача на компьютер ниже открывает тот же порт для Wi-Fi со своим паролем.",
-                    color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-            }
-
-            // ---------- РАЗДАЧА НА КОМПЬЮТЕР ----------
-            }
-            SetCard(Icons.Outlined.Computer, "Раздача на компьютер", "прокси и туннель по USB-модему и Wi-Fi, с паролем") {
-            var lan by remember { mutableStateOf(prefs.lanProxy) }
-            ToggleRow("Пускать в прокси из локальной сети", lan) {
-                lan = it
-                prefs.lanProxy = it
-                if (it) prefs.ensureLanPass()
-                if (connState.intValue != 0) {
-                    log("🔄 Раздача изменилась — переподключаюсь…")
-                    stopTunnel()
-                    lifecycleScope.launch { kotlinx.coroutines.delay(900); toggleConnect(force = true) }
-                }
-            }
-            if (lan) {
-                val addrs = remember(lan, connState.intValue) {
-                    com.zen.blaster.core.LanInfo.addresses()
-                }
-                Text("Пропишите на компьютере прокси SOCKS5 или HTTP:",
-                    color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                if (addrs.isEmpty())
-                    Text("  адрес появится, когда включите режим модема",
-                        color = ZenGray, fontSize = 12.sp)
-                addrs.forEach { a ->
-                    Text("  ${a.ip}:${Prefs.PROXY_PORT}   — ${a.kind}",
-                        color = ZenCyan, fontSize = 13.sp)
-                }
-                Text("  логин ${prefs.lanUser}   пароль ${prefs.lanPass}",
-                    color = Color.White, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    Text("новый пароль", color = ZenCyan, fontSize = 12.sp,
-                        modifier = Modifier.clickable {
-                            prefs.lanPass = ""; prefs.ensureLanPass()
-                            log("🔑 Пароль раздачи изменён — пропишите новый на компьютере")
-                            lan = false; lan = true
-                        })
-                    Spacer(Modifier.width(16.dp))
-                    Text("скопировать", color = ZenCyan, fontSize = 12.sp,
-                        modifier = Modifier.clickable {
-                            val cb = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            val a = addrs.firstOrNull()?.ip ?: "127.0.0.1"
-                            cb.setPrimaryClip(android.content.ClipData.newPlainText("zen",
-                                "$a:${Prefs.PROXY_PORT} ${prefs.lanUser} ${prefs.lanPass}"))
-                            toast("Скопировано")
-                        })
-                }
-                // ТУННЕЛЬ ДЛЯ ПК ЦЕЛИКОМ (26.11): раздачу Android пускает мимо VPN, поэтому
-                // туннель поднимает сам компьютер — sing-box с TUN, весь трафик в этот прокси
-                // (core/PcTunnel). Конфиг — через «Поделиться» и файлом в папке приложения.
-                Text("🖥 Туннель для ПК целиком — конфиг sing-box", color = ZenCyan, fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(8.dp)).clickable {
-                        val ip = com.zen.blaster.core.PcTunnel.phoneIp()
-                        if (ip.isEmpty()) { toast("Включите режим модема (USB или Wi-Fi)"); return@clickable }
-                        val cfg = com.zen.blaster.core.PcTunnel.config(ip, Prefs.PROXY_PORT, prefs.lanUser, prefs.ensureLanPass())
-                        try { java.io.File(getExternalFilesDir(null), "zen-pc.json").writeText(cfg) } catch (_: Throwable) {}
-                        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(Intent.EXTRA_SUBJECT, "zen-pc.json").putExtra(Intent.EXTRA_TEXT, cfg),
-                            "Конфиг туннеля для ПК"))
-                        log("🖥 Конфиг туннеля для ПК: прокси $ip:${Prefs.PROXY_PORT}, файл zen-pc.json в папке приложения")
-                    }.padding(vertical = 6.dp))
-                Text("Сохраните как zen-pc.json на компьютере и запустите sing-box: Linux — " +
-                    "sudo sing-box run -c zen-pc.json, Windows — sing-box.exe run -c zen-pc.json от " +
-                    "администратора. Весь компьютер пойдёт через туннель телефона по кабелю — без " +
-                    "настройки прокси в каждой программе. Файл также лежит в папке Android/data приложения.",
-                    color = ZenGray, fontSize = 11.sp)
-                Text(
-                    "Телефон в режиме модема раздаёт интернет, а компьютер ходит через этот " +
-                    "прокси — и попадает в туннель вместе с телефоном. Хотите на компьютере " +
-                    "без VPN — просто не прописывайте прокси: раздача продолжит работать " +
-                    "напрямую. Переключать что-то на телефоне для этого не нужно.\n\n" +
-                    "Почему именно прокси, а не «весь трафик модема в туннель»: Android не " +
-                    "пускает трафик раздачи в VPN. Пакеты чужих устройств пересылает ядро " +
-                    "системы, а правила VPN применяются по владельцу сокета, которого у " +
-                    "такого трафика нет. Без root это не обходится — и это ровно та причина, " +
-                    "по которой «раздача через VPN» криво работает у всех клиентов.\n\n" +
-                    "Пароль обязателен не для красоты: прокси слушает всю сеть, и без пароля " +
-                    "им воспользуется любой сосед по Wi-Fi, а наружу это пойдёт как ваш трафик.",
-                    color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-
-            // ---------- DNS ----------
-            }
-            SetCard(Icons.Outlined.Dns, "Резолвер DNS", "кто превращает имена сайтов в адреса") {
-            var dnsSel by remember { mutableIntStateOf(prefs.dnsProvider) }
-            var dnsOwn by remember { mutableStateOf(prefs.dnsCustom) }
-
-            // АВТО — первым, потому что это лучший ответ из возможных.
-            //
-            // Подписка в формате конфига несёт секцию dns, и провайдер кладёт
-            // туда резолвер, который для ЕГО нод отдаёт настоящие адреса, а не
-            // подменённые оператором. Наш собственный выбор из списка — всегда
-            // догадка, а тут ответ прислали вместе с серверами. Пока никто
-            // ничего не прислал, «Авто» ведёт себя как выбор по умолчанию.
-            val autoName = com.zen.blaster.core.DnsChoice.fromSub
-            Surface(
-                color = if (dnsSel == com.zen.blaster.core.DnsChoice.AUTO)
-                    ZenCyan.copy(alpha = 0.18f) else ZenCard,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        dnsSel = com.zen.blaster.core.DnsChoice.AUTO
-                        applyDns(dnsSel, dnsOwn)
-                    }
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    Text("Авто — как советует подписка",
-                        color = if (dnsSel == com.zen.blaster.core.DnsChoice.AUTO) ZenCyan else Color.White,
-                        fontSize = 14.sp)
-                    // Показываем и то, что назвал провайдер, и то, куда мы
-                    // на самом деле пойдём: известные имена подменяются на
-                    // адреса, иначе резолвер пришлось бы резолвить.
-                    val said = autoName.removePrefix("https://").substringBefore('/')
-                    val real = com.zen.blaster.core.DnsChoice.autoUrl()
-                        .removePrefix("https://").substringBefore('/')
-                    Text(
-                        when {
-                            autoName.isEmpty() ->
-                                "подписка пока ничего не назвала — беру " +
-                                com.zen.blaster.core.DnsChoice.LIST[
-                                    com.zen.blaster.core.DnsChoice.PREFERRED].name
-                            said != real -> "провайдер назвал $said — иду на $real"
-                            else -> "провайдер назвал $said"
-                        },
-                        color = ZenGray, fontSize = 11.sp)
-                    // Совет провайдера годится ВНУТРИ туннеля: там запрос
-                    // зашифрован до сервера и никто его не режет. Снаружи,
-                    // пока канала нет, тот же адрес легко оказывается тем,
-                    // по которому ТСПУ и бьёт, — поэтому адрес ноды
-                    // разрешаем заведомо живучим.
-                    if (autoName.isNotEmpty())
-                        Text("адрес ноды при этом разрешает " +
-                             com.zen.blaster.core.DnsChoice.LIST[
-                                 com.zen.blaster.core.DnsChoice.PREFERRED].name +
-                             " — снаружи туннеля совет провайдера не годится",
-                            color = ZenGray, fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 2.dp))
-                }
-            }
-
-            com.zen.blaster.core.DnsChoice.LIST.forEachIndexed { i, s ->
-                Surface(
-                    color = if (i == dnsSel) ZenCyan.copy(alpha = 0.18f) else ZenCard,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { dnsSel = i; applyDns(i, dnsOwn) }
-                ) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text(s.name, color = if (i == dnsSel) ZenCyan else Color.White, fontSize = 14.sp)
-                        Text(s.hint, color = ZenGray, fontSize = 11.sp)
-                    }
-                }
-            }
-            // Системный — отдельно и с честной оговоркой: обычно он худший,
-            // но в день ограничений единственный живой.
-            Surface(
-                color = if (dnsSel == com.zen.blaster.core.DnsChoice.SYSTEM)
-                    ZenCyan.copy(alpha = 0.18f) else ZenCard,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        dnsSel = com.zen.blaster.core.DnsChoice.SYSTEM
-                        applyDns(dnsSel, dnsOwn)
-                    }
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    Text("Системный (оператора)",
-                        color = if (dnsSel == com.zen.blaster.core.DnsChoice.SYSTEM) ZenCyan else Color.White,
-                        fontSize = 14.sp)
-                    Text("оператор видит имена, зато работает когда режут DoH",
-                        color = ZenGray, fontSize = 11.sp)
-                }
-            }
-            Surface(
-                color = if (dnsSel == com.zen.blaster.core.DnsChoice.CUSTOM)
-                    ZenCyan.copy(alpha = 0.18f) else ZenCard,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        dnsSel = com.zen.blaster.core.DnsChoice.CUSTOM
-                        applyDns(dnsSel, dnsOwn)
-                    }
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    Text("Свой адрес",
-                        color = if (dnsSel == com.zen.blaster.core.DnsChoice.CUSTOM) ZenCyan else Color.White,
-                        fontSize = 14.sp)
-                    Text("любой DoH — например свой сервер", color = ZenGray, fontSize = 11.sp)
-                }
-            }
-            if (dnsSel == com.zen.blaster.core.DnsChoice.CUSTOM)
-                OutlinedTextField(
-                    value = dnsOwn,
-                    onValueChange = { dnsOwn = it; applyDns(dnsSel, it) },
-                    placeholder = { Text("https://адрес/dns-query", color = ZenGray, fontSize = 12.sp) },
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ZenCyan, unfocusedBorderColor = ZenDivider,
-                        cursorColor = ZenCyan),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                )
-            Button(
-                onClick = { checkDns() },
-                colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            ) { Text("ПРОВЕРИТЬ ВСЕ РЕЗОЛВЕРЫ", color = Color.White, fontSize = 13.sp) }
-
-            // ---- СБРОС DNS-КЕША ----
-            //
-            // ТСПУ отравляет DNS-кеш фейковыми ответами с огромным TTL.
-            // Одна инъекция — и устройство «помнит» мусор часами, даже если
-            // потом выйдет на чистую сеть. Сброс чистит три кеша: наш
-            // (Resolver), ядра (sing-box) и даёт системе намёк пересмотреть
-            // свой. Кнопка для ручного, переключатель для автоматического.
-            Spacer(Modifier.height(10.dp))
-            }
-            SetCard(Icons.Outlined.Storage, "DNS-кеш", "запомненные адреса") {
-
-            // Индикатор здоровья DNS
-            val dnsHealth = remember { mutableIntStateOf(com.zen.blaster.core.DnsCacheManager.healthStatus) }
-            val lastFlush = remember { mutableLongStateOf(com.zen.blaster.core.DnsCacheManager.lastFlushAt) }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Кнопка сброса кеша
-                Button(
-                    onClick = {
-                        com.zen.blaster.core.DnsCacheManager.onLog = { msg -> runOnUiThread { log(msg) } }
-                        com.zen.blaster.core.DnsCacheManager.flush()
-                        lastFlush.longValue = com.zen.blaster.core.DnsCacheManager.lastFlushAt
-                        // Кеш ядра через его API не чистится — в нашей версии
-                        // такого вызова нет. Чистый кеш ядра бывает только у
-                        // заново поднятого ядра, поэтому при живом туннеле
-                        // переподнимаем его.
-                        if (connState.intValue != 0) {
-                            log("🔄 Переподнимаю ядро — у нового кеш имён пустой…")
-                            stopTunnel()
-                            lifecycleScope.launch { kotlinx.coroutines.delay(600); toggleConnect(force = true) }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                    modifier = Modifier.weight(1f)
-                ) { Text("🧹 СБРОСИТЬ КЕШ", color = Color.White, fontSize = 12.sp) }
-
-                // Кнопка проверки здоровья DNS
-                Button(
-                    onClick = {
-                        com.zen.blaster.core.DnsCacheManager.onLog = { msg -> runOnUiThread { log(msg) } }
-                        log("🩺 Проверяю DNS…")
-                        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val r = com.zen.blaster.core.DnsCacheManager.checkHealth()
-                            dnsHealth.intValue = r.status
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = when (dnsHealth.intValue) {
-                            1 -> Color(0xFF1B5E20).copy(alpha = 0.3f) // зелёный
-                            2 -> Color(0xFFF57F17).copy(alpha = 0.3f) // жёлтый
-                            3 -> Color(0xFFB71C1C).copy(alpha = 0.3f) // красный
-                            else -> ZenCard
-                        }
-                    ),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        when (dnsHealth.intValue) {
-                            1 -> "🟢 DNS ЗДОРОВ"
-                            2 -> "🟡 DNS МЕДЛЕННЫЙ"
-                            3 -> "🔴 DNS ОТРАВЛЕН"
-                            else -> "🔍 ПРОВЕРИТЬ DNS"
-                        },
-                        color = Color.White, fontSize = 12.sp
-                    )
-                }
-            }
-
-            // Время последнего сброса
-            if (lastFlush.longValue > 0) {
-                val ago = (System.currentTimeMillis() - lastFlush.longValue) / 1000
-                Text(
-                    "последний сброс: " + when {
-                        ago < 5 -> "только что"
-                        ago < 60 -> "${ago}с назад"
-                        ago < 3600 -> "${ago / 60} мин назад"
-                        else -> "${ago / 3600}ч назад"
-                    },
-                    color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-
-            // Переключатель автоматического сброса при смене сети
-            var autoFlush by remember { mutableStateOf(prefs.autoFlushDns) }
-            ToggleRow("Авто-сброс при смене сети", autoFlush) {
-                autoFlush = it
-                prefs.autoFlushDns = it
-                com.zen.blaster.core.DnsCacheManager.setAutoFlush(it)
-                log(if (it) "🧹 Авто-сброс DNS при смене сети: включён"
-                    else "🧹 Авто-сброс DNS при смене сети: выключен")
-            }
-
-            Text(
-                "Адреса числовые, а не доменные, и это нарочно: чтобы разрешить имя " +
-                "резолвера, нужен резолвер — получилась бы петля.\n\n" +
-                "Резолвер важнее, чем кажется. Раньше он был один и зашит намертво, и " +
-                "в день, когда оператор прикрыл Cloudflare, приложение осталось без имён " +
-                "вообще: ни ноду разрешить, ни подписку загрузить. Если что-то «не " +
-                "грузится вообще» — сначала смените здесь адрес и нажмите проверку.\n\n" +
-                "«Сбросить кеш» забывает адреса нод, а при поднятом туннеле ещё и " +
-                "переподнимает ядро — у нового ядра кеш имён пустой. Системный кеш " +
-                "Android без root не чистится, но он и не мешает: пока туннель поднят, " +
-                "приложения спрашивают имена у ядра, а не у оператора.\n\n" +
-                "Подменить ответ шифрованного резолвера на проводе нельзя, поэтому " +
-                "запоминаем только их. Если DoH молчал и адрес пришлось взять у " +
-                "оператора — такой ответ используется один раз и не хранится.\n\n" +
-                "«Проверить» отвечает на два вопроса: работает ли наш резолвер (от " +
-                "этого зависит, встанут ли ноды с доменным адресом) и подменяет ли " +
-                "ответы DNS оператора — второе для справки, мы им не пользуемся.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-            )
-
-            }
-            SetGroup("ЗАЩИТА")
-            SetCard(Icons.Outlined.Security, "Защита и роутинг", "обход РУ-приложений, утечки") {
-
-            // ГДЕ МЫ ВЫШЛИ НА САМОМ ДЕЛЕ.
-            //
-            // Имя ноды пишет провайдер, и оно врёт: каскадные ноды называют
-            // точку ВХОДА, а выходят в третьей стране — «🇫🇮 Каскад NoV-FI»
-            // на проверке вышла в Румынии. Человек выбирает страну осознанно,
-            // так что настоящую надо показать. Но на главном экране этой
-            // строке не место — там кнопка и сервер, остальное мешает.
-            val exit by Stats.exitPlace.collectAsState()
-            val exitIp by Stats.exitIp.collectAsState()
-            Surface(
-                color = ZenCard, shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)
-                    .clickable { showLeaks.value = true }
-            ) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("ПРОВЕРИТЬ УТЕЧКИ", color = ZenCyan, fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold)
-                    Text(
-                        if (exit.isNotEmpty())
-                            "фактический выход: $exit" +
-                            (if (exitIp.isNotEmpty()) " ($exitIp)" else "")
-                        else "нажмите, чтобы сверить адрес в туннеле и без него",
-                        color = ZenGray, fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-            }
-
-            ToggleRow("РУ-сайты и приложения мимо туннеля", splitRu.value) { toggleSplitRu(it) }
-            if (splitRu.value) {
-                Button(
-                    onClick = { showAppPicker.value = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                ) {
-                    Text("ВЫБРАТЬ ПРИЛОЖЕНИЯ (${prefs.splitApps().size})",
-                        color = Color.White, fontSize = 13.sp)
-                }
-            }
-            Text(
-                "Выключено — весь трафик и весь DNS идут в туннель, сайты видят только " +
-                "страну сервера.\n\n" +
-                "Включено — раздельное туннелирование: РУ-сайты и отмеченные приложения " +
-                "ходят напрямую, своим настоящим адресом, а всё остальное остаётся в " +
-                "туннеле. Банк, госуслуги и маркетплейс видят обычное подключение из " +
-                "России и не поднимают шум — выключать ради них весь VPN не нужно.\n\n" +
-                "Приложение, выведенное из туннеля, получает настоящий IP и настоящую " +
-                "активную сеть: по адресу его не отличить от «VPN выключен». Но если оно " +
-                "специально перебирает сетевые интерфейсы и ищет tun0, оно увидит, что " +
-                "VPN на телефоне вообще есть. Спрятать это без root не может никто.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp, bottom = 6.dp)
-            )
-
-            }
-            SetCard(Icons.Outlined.Block, "Kill switch", "нет туннеля — нет интернета") {
-            ToggleRow("Рвать трафик, если туннель упал", prefs.killSwitch) { prefs.killSwitch = it }
-            Text(
-                "Туннель может упасть сам: сервер отвалился, сеть моргнула, ядро умерло. " +
-                "Обычно в этот момент трафик молча уходит в открытую сеть с настоящим " +
-                "адресом — и именно там вас и видят.\n\n" +
-                "Включено — интерфейс остаётся поднятым, но за ним никого нет: пакеты " +
-                "умирают в нём. Снаружи это выглядит как «интернета нет», и это правильно: " +
-                "лучше без сети, чем с засвеченным адресом. Приложения, выведенные мимо " +
-                "туннеля, продолжают работать — иначе защита рубила бы связь как раз тем, " +
-                "ради кого делался обход. Выпустить трафик можно только вручную, отключив " +
-                "туннель в приложении.\n\n" +
-                "Граница честно: это работает, пока живо само приложение. Если система " +
-                "выгрузит его целиком, защищать станет некому. От этого спасает только " +
-                "системная настройка — «Постоянная VPN» вместе с «Блокировать соединения " +
-                "без VPN». Её нельзя включить из приложения, только руками.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-            )
-            Button(
-                onClick = {
-                    runCatching {
-                        startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
-                    }.onFailure { log("⚠️ Не открылись настройки VPN: ${it.message}") }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            ) { Text("ОТКРЫТЬ СИСТЕМНЫЕ НАСТРОЙКИ VPN", color = Color.White, fontSize = 13.sp) }
-            ToggleRow("Авто-реконнект при обрыве", prefs.autoReconnect) { prefs.autoReconnect = it }
-            ToggleRow("Сам переходить на другую ноду, если выбранная не встаёт", prefs.autoSwitchNode) {
-                prefs.autoSwitchNode = it }
-            ToggleRow("Держать телефон бодрствующим, пока работает туннель (нужно на Xiaomi/HyperOS)",
-                prefs.holdAwake) { prefs.holdAwake = it }
-            }
-            SetGroup("СОЕДИНЕНИЕ")
-            SetCard(Icons.Outlined.Tune, "Соединение · VLESS / Reality", "IPv6, Google через IPv6, mux, нарезка, QUIC, отпечаток, стек TUN") { TuningSection() }
-            SetCard(Icons.Outlined.AltRoute, "Маршрутизация", "свои списки: напрямую, через туннель, блок; реклама") { RoutingSection() }
-            SetCard(Icons.Outlined.DeveloperBoard, "Память ядер", "предел, сборка мусора, сколько занято сейчас") { MemorySection() }
-
-            SetGroup("ПРИЛОЖЕНИЕ")
-            SetCard(Icons.Outlined.Palette, "Внешний вид", "цветовая тема и надпись на главной", startOpen = false) {
-            ThemePicker()
-            Text(
-                "Надпись сверху настраивается: нажмите прямо на неё. Можно сменить " +
-                "шрифт (готика не обязательна), размер или вписать своё название.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp)
-            )
-            Button(
-                onClick = { showTitleDlg.value = true },
-                colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            ) { Text("НАСТРОИТЬ НАДПИСЬ", color = Color.White, fontSize = 13.sp) }
-
-            // ---------- ОБНОВЛЕНИЯ ----------
-            }
-            SetCard(Icons.Outlined.SystemUpdate, "Обновления", "новая версия Zen Nitro") {
-            val upd = com.zen.blaster.core.Updater
-            Text("Сейчас стоит ${upd.myName(this@MainActivity)} (сборка ${upd.myCode(this@MainActivity)})",
-                color = ZenGray, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-
-            var updUrl by remember { mutableStateOf(prefs.updateUrl) }
-            OutlinedTextField(
-                value = updUrl,
-                onValueChange = { updUrl = it; prefs.updateUrl = it },
-                placeholder = { Text("https://…/update.json — пусто = не проверять",
-                    color = ZenGray, fontSize = 12.sp) },
-                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ZenCyan, unfocusedBorderColor = ZenDivider,
-                    cursorColor = ZenCyan
-                ),
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            )
-            Button(
-                onClick = { checkUpdate(force = true) },
-                colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-            ) { Text("ПРОВЕРИТЬ СЕЙЧАС", color = Color.White, fontSize = 13.sp) }
-            Text(
-                "Приложение проверяет обновления раз в сутки и, если снаружи есть версия " +
-                "новее, показывает кнопку под кольцом. Само оно ничего не ставит: файл " +
-                "скачивается, установку подтверждаете вы. Молчаливой подмены сборки в " +
-                "антицензурном клиенте быть не должно — это готовый канал для подсовывания " +
-                "чужого кода.\n\n" +
-                "Ядро sing-box приезжает только вместе с новым APK. Xray и Amnezia можно " +
-                "обновлять отдельно — подписанными модулями, раздел «Ядра» ниже. Молча " +
-                "обновляются лишь гео-правила — это списки доменов, а не код.\n\n" +
-                "Ключ подписи тот же, что и у стоящей версии, — обновление ложится " +
-                "поверх, серверы и настройки остаются на месте.",
-                color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-            )
-
-            }
-            Box(Modifier.onGloballyPositioned { coresTop = it.positionInParent().y.toInt() }) {
-                SetCard(Icons.Outlined.Memory, CORES_CARD, "Xray, Amnezia, sing-box — версии и обновления") { CoresSection() }
-            }
-
-            Text("ℹ️ Обход DPI: в режиме VPN его дают сами протоколы (Reality, Hysteria2+Salamander, Gecko), " +
-                "без VPN — DPI-щит Zen на SPARK (Режим работы → DPI-щит). Рут не нужен.", color = ZenGray, fontSize = 11.sp)
-        }
-    }
-
-    // ---------- ЯДРА: «Доступно обновление ядер» ----------
-    //
-    //  Раньше о новых ядрах человек узнавал, только если сам открывал
-    //  Настройки → Ядра и жал «проверить». Теперь проверка идёт тихо, не чаще
-    //  раза в три часа, а найденное горит надписью на главном экране.
-    //  Ставит ядро по-прежнему сам человек: надпись ведёт в Настройки.
-    //  Выкладка на сервер — только после проверки на телефоне (cores-bot.sh).
     private val coreOffer = mutableStateOf("")
-    private val CORES_CARD = "Ядра"
     private val jumpToCores = mutableStateOf(false)
     private var coresTop = 0
 
@@ -5265,190 +2698,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---------- ЯДРА (модули) ----------
-    //
-    // Xray и Amnezia обновляются без нового Zen: подписанные модули с нашего
-    // сервера или второго источника (GitHub). Подробности — CoreModules.kt.
-    @Composable
-    private fun CoresSection() {
-        val ctx = this@MainActivity
-        val cm = com.zen.blaster.core.CoreModules
-        var builtinXray by remember { mutableStateOf("…") }
-        var tick by remember { mutableStateOf(0) }            // перерисовать после установки
-        var status by remember { mutableStateOf("") }
-        var busy by remember { mutableStateOf(false) }
-        var offers by remember { mutableStateOf<List<com.zen.blaster.core.CoreModules.Module>>(emptyList()) }
-        var catalog by remember { mutableStateOf<com.zen.blaster.core.CoreModules.Catalog?>(null) }
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            builtinXray = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                builtinXrayVersion()
-            }
-        }
-        fun line(name: String, slot: String, builtin: String): String {
-            val a = cm.active(ctx, slot)
-            return "$name: встроенное $builtin" + (a?.let { " · модуль ${it.version} — в работе" } ?: "")
-        }
-        // Модуль поставлен или снят — процесс Amnezia, если туннеля в нём нет,
-        // перезапускаем, чтобы он подхватил другое ядро (библиотека грузится
-        // в процесс один раз).
-        fun recycleAwg(slot: String) {
-            if (slot != cm.XRAY && !(prefs.awgRunning || prefs.awgLegacyRunning)) ZenAwgService.stopAll(ctx)
-        }
-
-        key(tick) {
-            Text(
-                line("Xray", cm.XRAY, builtinXray) + "\n" +
-                line("Amnezia", cm.AWG, com.zen.blaster.core.AmneziaCore.BUILD) + "\n" +
-                line("Amnezia, запасное (AWG 1.x)", cm.AWG_LEGACY, com.zen.blaster.core.AmneziaCore.BUILD_LEGACY) + "\n" +
-                "sing-box: ${io.nekohasekai.libbox.Libbox.version()} — только с новой версией Zen",
-                color = ZenGray, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-        }
-        fun check() {
-            if (busy) return
-            busy = true; status = "Проверяю…"
-            lifecycleScope.launch {
-                val cat = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    cm.fetch(ctx) { m -> runOnUiThread { log(m) } }
-                }
-                // Встроенный Xray ещё спрашивается — сравнивать не с чем.
-                var w = 0
-                while (builtinXray == "…" && w++ < 50) kotlinx.coroutines.delay(100)
-                busy = false
-                catalog = cat
-                if (cat == null) { status = "Источники модулей не ответили или подпись не сошлась"; offers = emptyList(); return@launch }
-                // Предлагаем то, что новее стоящего сейчас (модуля или встроенного).
-                offers = coreOffers(cat, builtinXray)
-                prefs.lastCoreCheck = System.currentTimeMillis()
-                prefs.coreOffer = offerText(offers); coreOffer.value = prefs.coreOffer
-                status = if (offers.isEmpty()) "Новее того, что стоит, ничего нет (${cat.modules.size} модулей под ${cm.abi()})"
-                         else "Есть обновления: ${offers.size}"
-                log("🧩 Модули ядер: $status")
-            }
-        }
-        // На главной горит «Доступно обновление ядер» — значит, проверять
-        // человеку нечего: проверяем сами, кнопки «Поставить» видны сразу
-        // (09.12.2026: надпись есть, а как обновить — непонятно).
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            if (coreOffer.value.isNotEmpty() && catalog == null) check()
-        }
-        Button(
-            onClick = { check() },
-            colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-        ) { Text(if (busy) "…" else "ПРОВЕРИТЬ ОБНОВЛЕНИЯ ЯДЕР", color = Color.White, fontSize = 13.sp) }
-        if (status.isNotEmpty()) Text(status, color = ZenGray, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-
-        for (m in offers) {
-            Button(
-                onClick = {
-                    val cat = catalog ?: return@Button
-                    if (busy) return@Button
-                    busy = true; status = "Ставлю ${m.core} ${m.version}…"
-                    lifecycleScope.launch {
-                        val err = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { cm.install(ctx, cat, m) }
-                        busy = false
-                        status = if (err == null) "Поставлен ${m.core} ${m.version} — заработает при следующем подключении"
-                                 else "Не поставился: $err"
-                        log("🧩 $status")
-                        if (err == null) {
-                            offers = offers - m; recycleAwg(m.slot); tick++
-                            // Поставил — надпись на главной гаснет (или
-                            // остаётся про оставшиеся ядра).
-                            prefs.coreOffer = offerText(offers); coreOffer.value = prefs.coreOffer
-                        }
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            ) {
-                Text("ПОСТАВИТЬ ${if (m.slot == cm.XRAY) "XRAY" else if (m.slot == cm.AWG) "AMNEZIA" else "AMNEZIA 1.x"} ${m.version}" +
-                    " (${m.size / 1048576} МБ)", color = Color.White, fontSize = 13.sp)
-            }
-            if (m.notes.isNotEmpty()) Text(m.notes, color = ZenGray, fontSize = 11.sp)
-        }
-
-        key(tick) {
-            for ((slot, name) in listOf(cm.XRAY to "XRAY", cm.AWG to "AMNEZIA", cm.AWG_LEGACY to "AMNEZIA 1.x")) {
-                val a = cm.active(ctx, slot) ?: continue
-                Button(
-                    onClick = {
-                        cm.revert(ctx, slot, "вернули вручную")
-                        log("↩️ $name: модуль ${a.version} снят — дальше встроенное ядро")
-                        recycleAwg(slot); tick++
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                ) { Text("ВЕРНУТЬ ВСТРОЕННОЕ: $name", color = Color.White, fontSize = 13.sp) }
-            }
-        }
-
-        var src by remember { mutableStateOf(prefs.coresSource) }
-        OutlinedTextField(
-            value = src,
-            onValueChange = { src = it; prefs.coresSource = it },
-            placeholder = { Text("второй источник, напр. https://github.com/…/releases/latest/download/",
-                color = ZenGray, fontSize = 12.sp) },
-            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = ZenCyan, unfocusedBorderColor = ZenDivider, cursorColor = ZenCyan),
-            maxLines = 2,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-        )
-        Text(
-            "Модуль — свежая сборка ядра под ваш телефон. Ставится только с нашей подписью: " +
-            "чужой или повреждённый файл не примется, откуда бы он ни пришёл. Встроенные ядра " +
-            "остаются внутри приложения: если модуль трижды не поднимется сам, Zen вернётся " +
-            "на встроенное и напишет об этом в журнал.",
-            color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
-        )
-    }
-
-    // ------------------------------------------------- плитки настроек
-    //
-    // 12.11.2026, по скриншотам INCY: настройки — не простыня заголовков, а
-    // плитки. Слева значок в цветном квадрате, название и подпись, справа
-    // стрелка; нажал — плитка раскрылась. Над группами плиток — серые
-    // подписи. Что открыто, помним до выхода из приложения.
     private val cardOpen = mutableStateMapOf<String, Boolean>()
 
-    @Composable
-    private fun SetGroup(label: String) {
-        Text(label, color = ZenGray, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 6.dp))
-    }
-
-    @Composable
-    private fun SetCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, summary: String,
-                        tint: Color = ZenCyan, startOpen: Boolean = false,
-                        content: @Composable ColumnScope.() -> Unit) {
-        val open = cardOpen[title] ?: startOpen
-        val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, label = "chev")
-        Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(16.dp))
-            .background(ZenCard).border(1.dp, if (open) tint.copy(alpha = 0.35f) else ZenDivider,
-                RoundedCornerShape(16.dp))) {
-            Row(Modifier.fillMaxWidth().clickable { cardOpen[title] = !open }
-                .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center) {
-                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                }
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    if (summary.isNotEmpty()) Text(summary, color = ZenGray, fontSize = 12.sp)
-                }
-                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = ZenGray,
-                    modifier = Modifier.graphicsLayer { rotationZ = turn })
-            }
-            androidx.compose.animation.AnimatedVisibility(open) {
-                Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
-                    HorizontalDivider(color = ZenDivider, modifier = Modifier.padding(bottom = 10.dp))
-                    content()
-                }
-            }
-        }
-    }
-
-    // Режимы туннеля — порядок как в меню INCY.
     private val TUNNEL_MODES = listOf(
         Triple("tun_proxy", "TUN + прокси",
             "весь телефон через VPN и ещё SOCKS5/HTTP на 127.0.0.1:${Prefs.PROXY_PORT}"),
@@ -5456,305 +2707,7 @@ class MainActivity : ComponentActivity() {
         Triple("proxy", "Только прокси", "без VPN и значка ключа: только SOCKS5/HTTP, остальное напрямую"),
     )
 
-    // Вариант выбора плиткой с кружком слева — для взаимоисключающих режимов.
-    @Composable
-    // compact — для окна «Режимы»: меньше отступы и мельче пояснение, чтобы
-    // всё влезало в окно без прокрутки.
-    private fun ModeOption(title: String, sub: String, on: Boolean, compact: Boolean = false, onClick: () -> Unit) {
-        Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 3.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (on) ZenCyan.copy(alpha = 0.12f) else Color.Transparent)
-            .border(1.dp, if (on) ZenCyan else ZenDivider, RoundedCornerShape(12.dp))
-            .clickable { onClick() }.padding(if (compact) 9.dp else 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(18.dp).clip(CircleShape).border(2.dp, if (on) ZenCyan else ZenGray, CircleShape),
-                contentAlignment = Alignment.Center) {
-                if (on) Box(Modifier.size(9.dp).clip(CircleShape).background(ZenCyan))
-            }
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(title, color = Color.White, fontSize = if (compact) 13.sp else 14.sp, fontWeight = FontWeight.SemiBold)
-                Text(sub, color = ZenGray, fontSize = if (compact) 11.sp else 12.sp)
-            }
-        }
-    }
 
-    // Строка «название — значение» с кнопкой копирования (логин, пароль, порт).
-    // Пароль скрыт точками, глаз — показать.
-    @Composable
-    private fun CopyRow(label: String, value: String, secret: Boolean = false) {
-        var show by remember { mutableStateOf(!secret) }
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = ZenGray, fontSize = 13.sp, modifier = Modifier.width(72.dp))
-            Text(if (show) value else "•".repeat(12), color = Color.White, fontSize = 14.sp,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.weight(1f))
-            if (secret) Icon(if (show) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, null,
-                tint = ZenGray, modifier = Modifier.size(34.dp).clip(CircleShape).clickable { show = !show }.padding(7.dp))
-            Icon(Icons.Outlined.ContentCopy, null, tint = ZenCyan,
-                modifier = Modifier.size(34.dp).clip(CircleShape).clickable {
-                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                        .setPrimaryClip(android.content.ClipData.newPlainText("zen-$label", value))
-                    toast("$label скопирован")
-                }.padding(7.dp))
-        }
-    }
-
-    // ЦВЕТОВЫЕ ТЕМЫ — плитками, как «Оформление» у INCY: название, пара слов,
-    // кружки цветов и отметка у выбранной. Применяется сразу, без перезапуска.
-    @Composable
-    private fun ThemePicker() {
-        Text("ЦВЕТОВАЯ ТЕМА", color = ZenGray, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-            letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 6.dp))
-        val cur = zenPalette.id
-        ZEN_THEMES.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth()) {
-                pair.forEach { t ->
-                    val on = t.id == cur
-                    Column(Modifier.weight(1f).padding(3.dp).clip(RoundedCornerShape(14.dp))
-                        .background(t.card).border(if (on) 2.dp else 1.dp, if (on) t.accent else t.divider,
-                            RoundedCornerShape(14.dp))
-                        .clickable { prefs.themeId = t.id; setZenTheme(t.id); log("🎨 Тема: ${t.name}") }
-                        .padding(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(t.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f))
-                            if (on) Icon(Icons.Outlined.Check, null, tint = t.accent, modifier = Modifier.size(18.dp))
-                        }
-                        Text(t.about, color = t.gray, fontSize = 11.sp, maxLines = 2, minLines = 2)
-                        Row(Modifier.padding(top = 8.dp)) {
-                            listOf(t.bg, t.accent, t.accent2).forEach { c ->
-                                Box(Modifier.padding(end = 6.dp).size(16.dp).clip(CircleShape).background(c)
-                                    .border(1.dp, t.divider, CircleShape))
-                            }
-                        }
-                    }
-                }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
-
-    // Переключатель строкой, как у INCY: сверху название, под ним серым —
-    // пояснение. Старые подписи вида «Название — пояснение» делим по тире.
-    @Composable
-    private fun ToggleRow(label: String, initial: Boolean, onChange: (Boolean) -> Unit) {
-        var checked by remember { mutableStateOf(initial) }
-        val title = label.substringBefore(" — ")
-        val sub = if (label.contains(" — ")) label.substringAfter(" — ") else ""
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .clickable { checked = !checked; onChange(checked) }.padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                Text(title, color = Color.White, fontSize = 14.sp)
-                if (sub.isNotEmpty()) Text(sub.replaceFirstChar { it.uppercase() }, color = ZenGray, fontSize = 12.sp)
-            }
-            Switch(checked = checked, onCheckedChange = { checked = it; onChange(it) },
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = ZenCyan,
-                    uncheckedThumbColor = ZenGray, uncheckedTrackColor = Color(0xFF1C1D22),
-                    uncheckedBorderColor = ZenDivider))
-        }
-    }
-
-    // Выбор из нескольких значений — чипами, как «Память 40/60/80 МБ» у INCY:
-    // все варианты видны сразу, выбранный подсвечен.
-    @Composable
-    private fun ChoiceRow(label: String, options: List<Pair<String, String>>, initial: String,
-                          onChange: (String) -> Unit) {
-        var cur by remember { mutableStateOf(initial) }
-        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-            Text(label, color = Color.White, fontSize = 14.sp)
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState())) {
-                options.forEach { (k, v) ->
-                    val on = k == cur
-                    Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(10.dp))
-                        .background(if (on) ZenCyan.copy(alpha = 0.18f) else Color(0xFF1C1D22))
-                        .border(1.dp, if (on) ZenCyan else ZenDivider, RoundedCornerShape(10.dp))
-                        .clickable { cur = k; onChange(k) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Text(v, color = if (on) ZenCyan else Color.White, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-    }
-
-    // МАРШРУТИЗАЦИЯ — как «Прямые / Proxy / Block» в профиле маршрутизации INCY:
-    // свои списки по строке (домен — по суффиксу, адрес или подсеть), # —
-    // комментарий. Порядок: блок → через туннель → напрямую → обход РУ.
-    @Composable
-    private fun RoutingSection() {
-        Text("Применяется при следующем подключении. Домен — с поддоменами (vk.com — это и m.vk.com), " +
-            "адрес — 1.2.3.4 или подсеть 10.0.0.0/8.", color = ZenGray, fontSize = 11.sp,
-            modifier = Modifier.padding(bottom = 4.dp))
-        ToggleRow("Блокировать рекламу и трекеры — по списку geosite-ads, и без обхода РУ", prefs.adBlock) {
-            prefs.adBlock = it }
-        @Composable
-        fun ListBox(title: String, hint: String, initial: String, save: (String) -> Unit) {
-            var t by remember { mutableStateOf(initial) }
-            Text(title, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
-            OutlinedTextField(
-                value = t, onValueChange = { t = it; save(it) },
-                placeholder = { Text(hint, color = ZenGray, fontSize = 12.sp) },
-                minLines = 2, maxLines = 6, modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ZenCyan,
-                    unfocusedBorderColor = ZenDivider, cursorColor = ZenCyan))
-            val n = t.lines().count { it.substringBefore('#').isNotBlank() }
-            Text(if (n == 0) "пусто" else "правил: $n", color = ZenGray, fontSize = 11.sp)
-        }
-        ListBox("🚫 Блокировать", "doubleclick.net\nads.example.com", prefs.routeBlock) { prefs.routeBlock = it }
-        ListBox("🔐 Только через туннель", "chatgpt.com\nclaude.ai\ngemini.google.com", prefs.routeProxy) { prefs.routeProxy = it }
-        ListBox("➡️ Напрямую (мимо туннеля)", "sberbank.ru\n192.168.0.0/16", prefs.routeDirect) { prefs.routeDirect = it }
-        Text("«Через туннель» сильнее обхода РУ: российский сайт из этого списка всё равно пойдёт через VPN. " +
-            "Локальная сеть (192.168.*, 10.*) всегда мимо туннеля.", color = ZenGray, fontSize = 11.sp,
-            modifier = Modifier.padding(top = 8.dp))
-    }
-
-    // ПАМЯТЬ ЯДЕР — как «Память» у INCY: предел кучи Go и частота сборки мусора
-    // (MemTune), сколько занято прямо сейчас и «освободить» (перезапуск Xray
-    // на том же порту — туннель не рвётся).
-    @Composable
-    private fun MemorySection() {
-        var app by remember { mutableIntStateOf(MemTune.appMb()) }
-        var xray by remember { mutableIntStateOf(-1) }
-        LaunchedEffect(Unit) {
-            while (true) {
-                val (a, x) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    MemTune.appMb() to MemTune.xrayMb() }
-                app = a; xray = x
-                kotlinx.coroutines.delay(2000)
-            }
-        }
-        Text("Сейчас: Zen и sing-box — ${if (app >= 0) "$app МБ" else "—"}" +
-            (if (xray >= 0) " · Xray — $xray МБ" else " · Xray не запущен"),
-            color = Color.White, fontSize = 14.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-        ChoiceRow("Предел памяти ядра", listOf("0" to "Авто", "48" to "48 МБ", "64" to "64 МБ",
-            "96" to "96 МБ", "128" to "128 МБ", "192" to "192 МБ", "256" to "256 МБ"),
-            prefs.memLimitMb.toString()) { prefs.memLimitMb = it.toInt() }
-        ChoiceRow("Сборка мусора", listOf("eco" to "Экономно", "normal" to "Обычно", "fast" to "Быстрее"),
-            prefs.gcMode) { prefs.gcMode = it }
-        Text("Предел — мягкий: ядро не упадёт, а будет чаще чистить память. На слабых телефонах и при " +
-            "вылетах Xray ставьте 64–96 МБ и «Экономно»; на мощных — «Авто» и «Быстрее». " +
-            "Xray возьмёт новое со следующего подключения, sing-box — после перезапуска приложения.",
-            color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-        Button(
-            onClick = {
-                System.gc()
-                if (connState.intValue != 0) startService(Intent(this@MainActivity, ZenVpnService::class.java)
-                    .apply { action = ZenVpnService.ACTION_XRAY_RESPAWN })
-                else toast("Память приложения почищена")
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = ZenCard),
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-        ) { Text("🧹 ОСВОБОДИТЬ ПАМЯТЬ СЕЙЧАС", color = Color.White, fontSize = 13.sp) }
-    }
-
-    // ТОНКАЯ НАСТРОЙКА СОЕДИНЕНИЯ — 10.11.2026, после того как VLESS и Reality
-    // встали у всех: каждая вещь, которая меняет байты в проводе, — под рукой
-    // и с честным описанием. Применяется при следующем подключении.
-    @Composable
-    private fun TuningSection() {
-        Text("Применяется при следующем подключении. Умолчания — по замерам на телефоне.",
-            color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-        ToggleRow("🌐 IPv6 через туннель — сайты с IPv6-адресом идут и по нему. Нужен IPv6 у выхода " +
-            "ноды: без него приложения теряют секунды на попытки. Выкл. — только IPv4, IPv6 отбивается " +
-            "сразу (так и под бронёй)", prefs.ipv6) { prefs.ipv6 = it }
-        ToggleRow("🔁 Google, YouTube и Gemini — через IPv6 выхода, если по IPv4 Google считает выход " +
-            "российским, а по IPv6 — нет. Zen меряет сам после подключения и переключает на лету, " +
-            "остальной трафик не трогает. Работает и с выключенным IPv6 выше", prefs.googleV6Auto) {
-            prefs.googleV6Auto = it }
-        Text("Почему Gemini молчит на ноде, где ChatGPT работает: у Google своя база адресов. Через " +
-            "выход сидит много людей из России с геолокацией на телефоне — и Google записывает его " +
-            "IPv4 в Россию, хотя Cloudflare видит Европу. IPv6 того же сервера он часто видит честно. " +
-            "Что Google думает о выходе, журнал пишет строкой 🔎.",
-            color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp, bottom = 4.dp))
-        ChoiceRow("🧭 Режим DNS (как в Karing)", listOf(
-            "direct" to "Напрямую",
-            "proxy" to "Текущий сервер",
-            "fakeip" to "Fake-IP"
-        ), dnsModeState.value) { setDnsMode(it) }
-        ChoiceRow("🤖 Маршрут ИИ / Gemini", listOf(
-            "auto" to "Авто (спасение)",
-            "current" to "Текущий сервер",
-            "direct" to "Напрямую",
-            "fakeip" to "Fake-IP (домен)"
-        ), aiRouteState.value) { setAiRoute(it) }
-        ToggleRow("🤖 ИИ-выход — Gemini и AI Studio через другую вашу ноду, которую Google пускает, если " +
-            "выход текущей для Google — Россия (или другая запретная страна) и IPv6 не спасает. " +
-            "Остальной трафик остаётся на выбранной ноде. Включается на лету, без переподключения",
-            prefs.aiExitAuto) { prefs.aiExitAuto = it }
-        ToggleRow("🦵 Турбо при плохой сети — соединение, которое за 6 с не получило ни байта ответа, " +
-            "Zen закрывает сам (приложение тут же открывает новое, мимо заглохшего потока), а модем " +
-            "на сотовой сети держит бодрым, пока горит экран: первый тап после паузы не ждёт его " +
-            "пробуждения. Итог — строкой 🦵 в журнале",
-            prefs.turbo) { prefs.turbo = it }
-        // HyperOS/MIUI без «Автозапуска» не будит Zen даже системным «приложение
-        // обновлено» (09.12.2026: «process is not permitted to auto start») —
-        // туннель после обновления не возвращался сам (vpn.UpdateResume).
-        if (android.os.Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")) {
-            Text("📲 Xiaomi: включите Zen «Автозапуск» — без него система не даёт Zen подняться " +
-                "самому (после обновления туннель ждал бы, пока вы откроете приложение). Нажмите здесь",
-                color = ZenCyan, fontSize = 12.sp,
-                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp).clickable {
-                    runCatching {
-                        startActivity(Intent().setComponent(android.content.ComponentName(
-                            "com.miui.securitycenter",
-                            "com.miui.permcenter.autostart.AutoStartManagementActivity")))
-                    }.onFailure {
-                        runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.parse("package:$packageName"))) }
-                    }
-                })
-        }
-        ToggleRow("⚡ Быстрый DNS (Fake-IP) — новому сайту адрес сразу, имя разрешает сервер. Включать, если " +
-            "DNS через туннель медленный (журнал: «DNS через туннель: N мс» больше 150); у быстрых — выигрыша нет",
-            prefs.fakeIp) { prefs.fakeIp = it }
-        ToggleRow("Маскировка от ИИ-фильтра — убирает приметы туннеля, по которым учится " +
-            "машинное обучение ТСПУ: keepalive вразнобой, Reality целым приветствием, Hysteria2 без " +
-            "ровного темпа Brutal", prefs.antiMl) { prefs.antiMl = it }
-        ChoiceRow("🧬 Шейпер — форма пакетов (нарезка, переброс, mux/xmux, прыжки UDP; ноды не трогает)", listOf("off" to "Выкл",
-            "advise" to "Советовать", "auto" to "Подбирать сам"), prefs.autoTune) { prefs.autoTune = it; prefs.tuneMisses = 0 }
-        Text("Маленькая нейросеть (ансамбль из четырёх) учится на ваших сеансах: какая форма трафика живёт на " +
-            "вашем операторе и сколько везёт до заморозки. Новые формы выводит сама — скрещивает и мутирует " +
-            "лучшие. При подключении меняет ваше, только если оно здесь мёрзло; на заморозке канала пересобирает " +
-            "пакеты на лету — Xray с новой формой на том же порту, нода и отпечаток те же. 6 промахов подряд — " +
-            "выключается сам. Что он знает — команда shaper в терминале.", color = ZenGray, fontSize = 11.sp)
-        Text("🧽 Забыть всё, что выучил шейпер", color = ZenCyan, fontSize = 13.sp,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                prefs.tuneStats = "{}"; com.zen.blaster.core.Shaper.forget(prefs); toast("Шейпер начнёт с чистого листа")
-            }.padding(vertical = 8.dp))
-        ToggleRow("🧠 Умный сторож — учится, что возвращает канал на вашей сети: ждать, сбросить соединения, " +
-            "встряхнуть Xray или переподнять туннель. Ноды не трогает, туннель не роняет, после 12 промахов " +
-            "подряд уступает обычному сторожу", prefs.smartWatch) { prefs.smartWatch = it }
-        Text("🧽 Забыть опыт умного сторожа", color = ZenCyan, fontSize = 13.sp,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
-                com.zen.blaster.core.WatchBrain.forget(prefs); toast("Сторож снова решает по журналу 15–22.11")
-            }.padding(vertical = 8.dp))
-        ToggleRow("Мультиплексирование (Mux) — несколько потоков в одном соединении. " +
-            "Выкл., как у INCY и Karing: придушат одно соединение — встанет всё", prefs.muxOn) {
-            prefs.muxOn = it }
-        ToggleRow("Нарезка TLS-приветствия (фрагментация, 100–200 Б) — против DPI", prefs.fragOn) {
-            prefs.fragOn = it }
-        ToggleRow("Блокировать QUIC на TCP-нодах — YouTube и Google сразу идут по TCP, а не висят",
-            prefs.blockQuic) { prefs.blockQuic = it }
-        ChoiceRow("Отпечаток TLS", listOf(
-            "light" to "Chrome 120 (лёгкий)", "ios" to "iOS", "chrome" to "Chrome (тяжёлый, 1,8 КБ)",
-            "firefox" to "Firefox (тяжёлый)"), prefs.tlsFpChoice) { prefs.tlsFpChoice = it }
-        ChoiceRow("Стек TUN", listOf(
-            "auto" to "авто", "gvisor" to "gvisor", "system" to "system", "mixed" to "mixed"),
-            prefs.tunStack) { prefs.tunStack = it }
-        Text("Стек «авто»: gvisor, когда трафик идёт через Xray (VLESS, Reality, XHTTP), иначе system. " +
-            "Через Xray всегда gvisor — со стеком system там не проходит TCP приложений.",
-            color = ZenGray, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-    }
-
-    // ЖУРНАЛ И ТЕРМИНАЛ — две вкладки одного экрана.
-    //
-    // Журнал — как «Логи туннеля» у INCY, только наш: поиск, фильтр по виду
-    // строк, номера и цвет по смыслу, кнопки внизу. Терминал — отдельный
-    // экран со своим выводом: команды управления клиентом (см. runCli и
-    // helpzen). Вывод терминала в журнал не сыплется — туда идут только
-    // действия, которые что-то меняют («⌨️ терминал: …»), чтобы при разборе
-    // было видно, кто включил mux.
     private val logTab = mutableStateOf("log")
     private val logFilter = mutableStateOf("all")
     private val logQuery = mutableStateOf("")
@@ -5762,7 +2715,12 @@ class MainActivity : ComponentActivity() {
     private val cliHistory = mutableListOf<String>()
 
     private fun cliOut(s: String) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runOnUiThread { cliOut(s) }
+            return
+        }
         cliLines.add(s); if (cliLines.size > 600) cliLines.removeAt(0)
+        cliSeq.longValue++
     }
 
     private fun logKind(s: String): String = when {
@@ -5777,220 +2735,249 @@ class MainActivity : ComponentActivity() {
         else -> "info"
     }
 
-    private fun logColor(kind: String, s: String): Color = when (kind) {
-        "err" -> Color(0xFFFF5A6E)
-        "warn" -> Color(0xFFFFB347)
-        "diag" -> Color(0xFFB39DFF)
-        "core" -> ZenGray
-        else -> if (s.contains("✅") || s.contains("✔")) ZenCyan else Color(0xFFCFE9E4)
-    }
-
-    @Composable
-    private fun LogChip(label: String, on: Boolean, onClick: () -> Unit) {
-        Box(Modifier.padding(end = 6.dp).clip(RoundedCornerShape(10.dp))
-            .background(if (on) ZenCyan.copy(alpha = 0.18f) else ZenCard)
-            .border(1.dp, if (on) ZenCyan else ZenDivider, RoundedCornerShape(10.dp))
-            .clickable { onClick() }.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Text(label, color = if (on) ZenCyan else Color.White, fontSize = 12.sp)
-        }
-    }
-
-    @Composable
-    private fun LogAction(icon: String, label: String, tint: Color = Color.White,
-                          modifier: Modifier = Modifier, onClick: () -> Unit) {
-        Column(modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() }
-            .padding(horizontal = 2.dp, vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(icon, fontSize = 16.sp)
-            Text(label, color = tint, fontSize = 10.sp, maxLines = 1, softWrap = false)
-        }
-    }
-
     private fun copyText(label: String, txt: String, n: Int) {
         val cb = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cb.setPrimaryClip(android.content.ClipData.newPlainText(label, txt))
         toast("Скопировано строк: $n")
     }
 
-    @Composable
-    private fun LogsTab() {
-        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
-            // Переключатель вкладок — как сегменты у INCY.
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(ZenCard)
-                .border(1.dp, ZenDivider, RoundedCornerShape(14.dp)).padding(4.dp)) {
-                listOf("log" to "📜  Журнал", "cli" to "⌨️  Терминал").forEach { (k, l) ->
-                    val on = logTab.value == k
-                    Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                        .background(if (on) ZenCyan.copy(alpha = 0.18f) else Color.Transparent)
-                        .clickable { logTab.value = k }.padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center) {
-                        Text(l, color = if (on) ZenCyan else ZenGray, fontSize = 14.sp,
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
-                    }
+
+    // --------------------------------------------------------- UI Bridge (M3E)
+
+    private fun buildUiBridge(): ZenUiBridge = object : ZenUiBridge {
+        override val prefs get() = this@MainActivity.prefs
+        override val prefsTick get() = this@MainActivity.prefsTick
+        override val nodes get() = this@MainActivity.nodes
+        override val awgProfiles get() = this@MainActivity.awgProfiles
+        override fun awgDetails(p: com.zen.blaster.model.AwgProfile): String {
+            val peer = awgPeer.value?.takeIf { it.endpoint == p.endpoint }
+            val core = peer?.core ?: com.zen.blaster.core.CoreModules.active(this@MainActivity,
+                com.zen.blaster.core.CoreModules.AWG)?.version ?: com.zen.blaster.core.AmneziaCore.BUILD
+            val ip = peer?.ip ?: p.host.takeIf { Resolver.isIpLiteral(it) } ?: awgIp[p.endpoint]
+            return com.zen.blaster.model.ServerLabels.awgDetails(p, core) + "\n" +
+                com.zen.blaster.model.ServerLabels.address(p, ip)
+        }
+        override val awgIp get() = this@MainActivity.awgIp
+        override val awgPing get() = this@MainActivity.awgPing
+        override val logLines get() = this@MainActivity.logLines
+        override val logBase get() = this@MainActivity.logBase
+        override val logSeq get() = this@MainActivity.logSeq
+        override val cliLines get() = this@MainActivity.cliLines
+        override val cliSeq get() = this@MainActivity.cliSeq
+        override val cliHistory get() = this@MainActivity.cliHistory
+        override val subStubs get() = this@MainActivity.subStubs
+        override val subOpen get() = this@MainActivity.subOpen
+        override val cardOpen get() = this@MainActivity.cardOpen
+
+        override val connState get() = this@MainActivity.connState
+        override val selected get() = this@MainActivity.selected
+        override val selectedAwg get() = this@MainActivity.selectedAwg
+        override val engine get() = this@MainActivity.engine
+        override val tunEngine get() = this@MainActivity.tunEngine
+        override val tunMode get() = this@MainActivity.tunMode
+        override val useProxy get() = this@MainActivity.useProxy
+        override val splitRu get() = this@MainActivity.splitRu
+        override val dnsModeState get() = this@MainActivity.dnsModeState
+        override val aiRouteState get() = this@MainActivity.aiRouteState
+        override val pingTick get() = this@MainActivity.pingTick
+        override val pingDone get() = this@MainActivity.pingDone
+        override val pingTotal get() = this@MainActivity.pingTotal
+        override val probing get() = this@MainActivity.probing
+        override val subsLoading get() = this@MainActivity.subsLoading
+        override val pickerStatus get() = this@MainActivity.pickerStatus
+        override val quotaTick get() = this@MainActivity.quotaTick
+        override val nodeLabels get() = this@MainActivity.nodeLabels
+        override val titleText get() = this@MainActivity.titleText
+        override val titleFont get() = this@MainActivity.titleFont
+        override val titleSize get() = this@MainActivity.titleSize
+        override val coreOffer get() = this@MainActivity.coreOffer
+        override val jumpToCores get() = this@MainActivity.jumpToCores
+        override var coresTop: Int
+            get() = this@MainActivity.coresTop
+            set(value) { this@MainActivity.coresTop = value }
+        override val update get() = this@MainActivity.update
+        override val updProgress get() = this@MainActivity.updProgress
+        override val updReady get() = this@MainActivity.updReady
+
+        override val showPicker get() = this@MainActivity.showPicker
+        override val showTitleDlg get() = this@MainActivity.showTitleDlg
+        override val labelFor get() = this@MainActivity.labelFor
+        override val showAppPicker get() = this@MainActivity.showAppPicker
+        override val showModesDlg get() = this@MainActivity.showModesDlg
+        override val showJournal get() = this@MainActivity.showJournal
+        override val showLeaks get() = this@MainActivity.showLeaks
+        override val showBattery get() = this@MainActivity.showBattery
+        override val showTraffic get() = this@MainActivity.showTraffic
+        override val showChainsDlg get() = this@MainActivity.showChainsDlg
+        override val showNodeEditor get() = this@MainActivity.showNodeEditor
+        override val editNode get() = this@MainActivity.editNode
+        override val showAwgEditor get() = this@MainActivity.showAwgEditor
+        override val editAwg get() = this@MainActivity.editAwg
+        override val markNote get() = this@MainActivity.markNote
+
+        override val logTab get() = this@MainActivity.logTab
+        override val logFilter get() = this@MainActivity.logFilter
+        override val logQuery get() = this@MainActivity.logQuery
+
+        override fun toggle() = this@MainActivity.toggle()
+        override fun switchServer(index: Int) = this@MainActivity.switchServer(index)
+        override fun chooseProfile(id: String): Boolean {
+            try { TunnelProfile.prepare(id, prefs, nodes.toList()) }
+            catch (e: Exception) { toast(e.message ?: "Профиль недоступен"); return false }
+            val restart = connState.intValue != 0
+            if (restart) stopTunnel()
+            prefs.tunnelProfile = id
+            prefsTick.intValue++
+            refreshLastConfig()
+            if (restart) scheduleReconnect() else this@MainActivity.toggle()
+            return true
+        }
+        override fun applyRouting(mode: String, apps: Set<String>) {
+            if (prefs.splitMode == mode && prefs.splitApps() == apps) return
+            prefs.saveRouting(mode, apps)
+            prefsTick.intValue++
+            refreshLastConfig()
+            if (connState.intValue != 0) {
+                this@MainActivity.stopTunnel()
+                scheduleReconnect(awg = engine.intValue == 1)
+            }
+        }
+        override fun switchAwg(index: Int) = this@MainActivity.switchAwg(index)
+        override fun switchEngine(v: Int) = this@MainActivity.switchEngine(v)
+        override fun switchTunnelMode(mode: String) = this@MainActivity.switchTunnelMode(mode)
+        override fun toggleSplitRu(on: Boolean) = this@MainActivity.toggleSplitRu(on)
+        override fun setDnsMode(mode: String) = this@MainActivity.setDnsMode(mode)
+        override fun setAiRoute(mode: String) = this@MainActivity.setAiRoute(mode)
+        override fun loadServers(force: Boolean) = this@MainActivity.loadServers(force)
+        override fun repingAll() = this@MainActivity.repingAll()
+        override fun probeActive() = this@MainActivity.probeActive()
+        override fun quickAddFromClipboard() = this@MainActivity.quickAddFromClipboard()
+        override fun dismissNodes(drop: List<Node>) = this@MainActivity.dismissNodes(drop)
+        override fun restoreDismissed() = this@MainActivity.restoreDismissed()
+        override fun autoSelectBest() = this@MainActivity.autoSelectBest()
+        override fun dropSubNodes(subName: String, what: String) = this@MainActivity.dropSubNodes(subName, what)
+        override fun applyDns(sel: Int, custom: String) = this@MainActivity.applyDns(sel, custom)
+        override fun checkDns() = this@MainActivity.checkDns()
+        override fun sniffRegime() = this@MainActivity.sniffRegime()
+        override fun dumpJournal() = this@MainActivity.dumpJournal()
+        override fun shareJournal() = this@MainActivity.shareJournal()
+        override fun dumpCrashLog() = this@MainActivity.dumpCrashLog()
+        override fun runCli(cmd: String) = this@MainActivity.runCli(cmd)
+        override fun cliOut(s: String) = this@MainActivity.cliOut(s)
+        override fun log(s: String) = this@MainActivity.log(s)
+        override fun onLogsRestored(backup: List<String>) = this@MainActivity.onLogsRestored(backup)
+        override fun toast(s: String) = this@MainActivity.toast(s)
+        override fun copyText(label: String, txt: String, count: Int) = this@MainActivity.copyText(label, txt, count)
+        override fun copyValue(label: String, value: String) {
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("zen-$label", value))
+            toast("$label скопирован")
+        }
+        override fun clipboardText(): String? {
+            val cb = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            return cb.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()
+        }
+        override fun importAwg(text: String) = this@MainActivity.importAwg(text)
+        override fun saveManualNode(n: Node) {
+            val saved = runCatching {
+                val arr = org.json.JSONArray(prefs.manualNodesJson)
+                val out = org.json.JSONArray()
+                val k = traitKey(n)
+                var replaced = false
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val old = Node.fromJson(o)
+                    if (traitKey(old) == k && old.name == n.name) {
+                        out.put(n.toJson()); replaced = true
+                    } else out.put(o)
+                }
+                if (!replaced) out.put(n.toJson())
+                prefs.manualNodesJson = out.toString()
+            }
+            val idx = nodes.indexOfFirst { traitKey(it) == traitKey(n) && it.name == n.name }
+            if (idx >= 0) nodes[idx] = n else nodes.add(0, n)
+            prefs.cacheNodes(nodes.toList())
+            if (saved.isSuccess) toast("Нода сохранена: ${n.name}") else log("⚠️ Ошибка сохранения ноды")
+        }
+        override fun sendTransfer() = this@MainActivity.sendTransfer()
+        override fun checkUpdate(force: Boolean) = this@MainActivity.checkUpdate(force)
+        override fun downloadUpdate() = this@MainActivity.downloadUpdate()
+        override fun installUpdate() = this@MainActivity.installUpdate()
+        override fun stopTunnel() = this@MainActivity.stopTunnel()
+        override fun reconnectAfterDelay(msg: String, delayMs: Long) {
+            log(msg)
+            stopTunnel()
+            scheduleReconnect(delayMs)
+        }
+        override fun removable(n: Node) = this@MainActivity.removable(n)
+        override fun traitKey(n: Node) = this@MainActivity.traitKey(n)
+        override fun goneDate(ms: Long) = this@MainActivity.goneDate(ms)
+        override fun logKind(s: String) = this@MainActivity.logKind(s)
+        override fun builtinXrayVersion() = this@MainActivity.builtinXrayVersion()
+        override fun coreOffers(cat: CoreModules.Catalog, builtinXray: String) = this@MainActivity.coreOffers(cat, builtinXray)
+        override fun offerText(list: List<CoreModules.Module>) = this@MainActivity.offerText(list)
+        override fun recycleAwgIfIdle(slot: String) {
+            if (slot != CoreModules.XRAY && !(prefs.awgRunning || prefs.awgLegacyRunning)) {
+                ZenAwgService.stopAll(this@MainActivity)
+            }
+        }
+        override fun openVpnSettings() {
+            runCatching { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                .onFailure { log("⚠️ Не открылись настройки VPN: ${it.message}") }
+        }
+        override fun openBatterySettings() {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }.onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+            }
+        }
+        override fun openAutoStartSettings() {
+            runCatching {
+                startActivity(Intent().setComponent(ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                )))
+            }.onFailure {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            if (logTab.value == "log") JournalPane() else TerminalPane()
         }
+        override fun sharePcConfig() {
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    val ip = com.zen.blaster.core.PcTunnel.phoneIp()
+                    if (ip.isEmpty()) return@withContext null
+                    val cfg = com.zen.blaster.core.PcTunnel.config(ip, Prefs.PROXY_PORT, prefs.lanUser, prefs.ensureLanPass())
+                    runCatching { java.io.File(getExternalFilesDir(null), "zen-pc.json").writeText(cfg) }
+                    ip to cfg
+                }
+                if (res == null) {
+                    toast("Включите режим модема (USB или Wi-Fi)")
+                    return@launch
+                }
+                val (ip, cfg) = res
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "zen-pc.json")
+                    .putExtra(Intent.EXTRA_TEXT, cfg), "Конфиг туннеля для ПК"))
+                log("🖥 Конфиг туннеля для ПК: прокси $ip:${Prefs.PROXY_PORT}, файл zen-pc.json в папке приложения")
+            }
+        }
+        override fun shareAppLogs() = this@MainActivity.shareJournal()
+        override fun respawnXrayOrGc() {
+            System.gc()
+            if (connState.intValue != 0) {
+                startService(Intent(this@MainActivity, ZenVpnService::class.java)
+                    .apply { action = ZenVpnService.ACTION_XRAY_RESPAWN })
+            } else {
+                toast("Память приложения почищена")
+            }
+        }
+        override fun isXiaomiFamily(): Boolean =
+            Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")
     }
 
-    // Порядок: поиск, фильтры, кнопки — и последним список, который забирает
-    // всё оставшееся место. Кнопки под списком 12.11.2026 на Xiaomi уезжали
-    // за нижнюю панель (список на весе Column сжимался до двух строк, а с
-    // расчётом высоты низ не помещался) — сверху им ничего не грозит.
-    @Composable
-    private fun JournalPane() {
-        val list = rememberLazyListState()
-        val filter = logFilter.value
-        val q = logQuery.value.trim()
-        val shown = logLines.withIndex().filter { (_, s) ->
-            (filter == "all" || logKind(s) == filter) && (q.isEmpty() || s.contains(q, ignoreCase = true))
-        }
-        LaunchedEffect(logLines.size, filter, q) {
-            if (shown.isNotEmpty()) list.scrollToItem(shown.size - 1)
-        }
-        Column(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${shown.size} из ${logLines.size} строк", color = ZenGray, fontSize = 11.sp,
-                        modifier = Modifier.weight(1f))
-                    // Тот же разбор, что срабатывает при неудачном подключении,
-                    // но по нажатию: спросить сеть можно и до того, как всё встало.
-                    LogChip("🧾 сеть", false) { sniffRegime() }
-                    // Что о нас видно снаружи — доступно всегда, а не только при
-                    // поднятом туннеле: вопрос «работает ли» возникает, когда не так.
-                    LogChip("🔍 утечки", false) { showLeaks.value = true }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = logQuery.value, onValueChange = { logQuery.value = it },
-                    placeholder = { Text("🔎  Текст, IP или домен", color = ZenGray, fontSize = 13.sp) },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ZenCyan, unfocusedBorderColor = ZenDivider, cursorColor = ZenCyan)
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    listOf("all" to "Все", "err" to "Ошибки", "warn" to "Предупр.", "diag" to "Разбор",
-                        "core" to "Ядро", "info" to "События").forEach { (k, l) ->
-                        val n = if (k == "all") logLines.size else logLines.count { logKind(it) == k }
-                        LogChip("$l $n", filter == k) { logFilter.value = k }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                LogAction("⧉", "Копия", modifier = Modifier.weight(1f)) {
-                    copyText("zen-log", shown.joinToString("\n") { it.value }, shown.size) }
-                LogAction("📤", "Послать", modifier = Modifier.weight(1f)) { shareJournal() }
-                LogAction("📓", "Полный", modifier = Modifier.weight(1f)) { showJournal.value = true }
-                LogAction("💥", "Падения", modifier = Modifier.weight(1f)) { dumpCrashLog() }
-                LogAction("🗑", "Очистить", Color(0xFFFF5A6E), Modifier.weight(1f)) { logLines.clear() }
-            }
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF07080A)).border(1.dp, ZenDivider, RoundedCornerShape(12.dp))) {
-                androidx.compose.foundation.text.selection.SelectionContainer {
-                    LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(8.dp)) {
-                        items(shown, key = { it.index }) { (i, s) ->
-                            Row(Modifier.padding(vertical = 1.dp)) {
-                                Text("${i + 1}".padStart(3), color = Color(0xFF3A3D44), fontSize = 10.sp,
-                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                    modifier = Modifier.padding(end = 6.dp, top = 1.dp))
-                                Text(s, color = logColor(logKind(s), s), fontSize = 11.sp,
-                                    fontFamily = if (HEX_ROW.containsMatchIn(s))
-                                        androidx.compose.ui.text.font.FontFamily.Monospace else null)
-                            }
-                        }
-                    }
-                }
-                if (shown.isEmpty()) Text(if (logLines.isEmpty()) "Журнал пуст — подключитесь, и здесь пойдут события"
-                    else "Ничего не нашлось", color = ZenGray, fontSize = 12.sp,
-                    textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
-            }
-        }
-    }
-    // Строки дампа по байтам («0000  16 03 01 …») — моноширинным, чтобы
-    // колонки hex и ASCII стояли ровно.
-    private val HEX_ROW = Regex("\\b[0-9a-f]{4} {2}[0-9a-f]{2} [0-9a-f]{2} ")
-
-    @Composable
-    private fun ColumnScope.TerminalPane() {
-        val list = rememberLazyListState()
-        var cmd by remember { mutableStateOf("") }
-        var histPos by remember { mutableStateOf(-1) }
-        LaunchedEffect(Unit) {
-            if (cliLines.isEmpty()) {
-                cliOut("ZEN NITRO · терминал управления клиентом")
-                cliOut("help — коротко все команды · helpzen — подробно и простыми словами")
-                cliOut("")
-            }
-        }
-        LaunchedEffect(cliLines.size) { if (cliLines.isNotEmpty()) list.scrollToItem(cliLines.size - 1) }
-        val mono = androidx.compose.ui.text.font.FontFamily.Monospace
-        Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF040506)).border(1.dp, ZenCyan.copy(alpha = 0.35f), RoundedCornerShape(12.dp))) {
-            androidx.compose.foundation.text.selection.SelectionContainer {
-                LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(10.dp)) {
-                    items(cliLines.size) { i ->
-                        val s = cliLines[i]
-                        Text(s, fontSize = 12.sp, fontFamily = mono, color = when {
-                            s.startsWith("zen>") -> Color.White
-                            s.startsWith("━") || s.startsWith("▌") -> ZenCyan
-                            s.startsWith("  ✗") || s.startsWith("✗") -> Color(0xFFFF5A6E)
-                            s.startsWith("    ") -> Color(0xFF8FA8A3)
-                            else -> Color(0xFF9EF7E0)
-                        }, modifier = Modifier.padding(vertical = 1.dp))
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        fun send() {
-            val c = cmd.trim(); if (c.isEmpty()) return
-            cliHistory.remove(c); cliHistory.add(c); histPos = -1
-            cmd = ""
-            runCli(c)
-        }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF040506))
-            .border(1.dp, ZenCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("zen>", color = ZenCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = mono,
-                modifier = Modifier.padding(start = 12.dp))
-            androidx.compose.foundation.text.BasicTextField(
-                value = cmd, onValueChange = { cmd = it }, singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp, fontFamily = mono),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(ZenCyan),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Send, autoCorrectEnabled = false),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { send() }),
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 12.dp),
-                decorationBox = { inner ->
-                    if (cmd.isEmpty()) Text("команда… (help)", color = Color(0xFF4A4D55), fontSize = 13.sp, fontFamily = mono)
-                    inner()
-                })
-            // ↑ — прошлые команды по кругу, как в обычном терминале.
-            Text("↑", color = ZenGray, fontSize = 16.sp, modifier = Modifier.clickable {
-                if (cliHistory.isEmpty()) return@clickable
-                histPos = if (histPos <= 0) cliHistory.size - 1 else histPos - 1
-                cmd = cliHistory[histPos]
-            }.padding(horizontal = 8.dp, vertical = 10.dp))
-            Text("⏎", color = ZenCyan, fontSize = 16.sp, modifier = Modifier.clickable { send() }
-                .padding(start = 4.dp, end = 12.dp, top = 10.dp, bottom = 10.dp))
-        }
-        // Быстрые команды — нажал, и она выполнилась.
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState())) {
-            listOf("status", "helpzen", "ping", "diag", "flow", "net", "wl", "proxy", "get", "tail").forEach { c ->
-                LogChip(c, false) { runCli(c) }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            LogAction("⧉", "Копировать") { copyText("zen-cli", cliLines.joinToString("\n"), cliLines.size) }
-            LogAction("📜", "В журнал") { logTab.value = "log" }
-            LogAction("🗑", "Очистить", Color(0xFFFF5A6E)) { cliLines.clear() }
-        }
-    }
 
     // ---------------------------------------------------------- терминал
     //
@@ -6321,8 +3308,11 @@ class MainActivity : ComponentActivity() {
                 if (connState.intValue != 2) { out("✗ сначала подключись — опыт идёт через туннель (connect)"); return }
                 val sec = arg.toIntOrNull()?.coerceIn(20, 180) ?: 60
                 out("здороваюсь с ИИ РКН: два прогона по $sec с (≈${sec * 2 / 60 + 1} мин, ~50–200 МБ трафика)…")
+                val actRef = java.lang.ref.WeakReference(this)
                 kotlin.concurrent.thread(name = "zen-aiprobe", isDaemon = true) {
-                    com.zen.blaster.core.AiProbe.run(sec, say = { m -> runOnUiThread { out(m); log(m) } })
+                    com.zen.blaster.core.AiProbe.run(sec, say = { m ->
+                        actRef.get()?.let { a -> a.runOnUiThread { a.cliOut("  $m"); a.log(m) } }
+                    })
                 }
             }
             "shaper", "шейпер", "tune", "подборщик" -> {
@@ -6346,9 +3336,12 @@ class MainActivity : ComponentActivity() {
             }
             "audit", "аудит" -> {
                 out("проверяю…")
+                val actRef = java.lang.ref.WeakReference(this)
+                val prefsSnap = prefs
+                val up = connState.intValue == 2
                 kotlin.concurrent.thread(name = "zen-audit", isDaemon = true) {
-                    val r = com.zen.blaster.core.SelfAudit.run(prefs, connState.intValue == 2)
-                    runOnUiThread { r.forEach { out(it) } }
+                    val r = com.zen.blaster.core.SelfAudit.run(prefsSnap, up)
+                    actRef.get()?.let { a -> a.runOnUiThread { r.forEach { a.cliOut("  $it") } } }
                 }
             }
             "brain", "мозг" -> {

@@ -27,6 +27,10 @@ echo "sing-box $("$SB" version 2>/dev/null | head -1 | awk '{print $3}'): при
 # Xray — если есть бинарник для ПК той же версии (XRAY или build/xray-check).
 XR=${XRAY:-build/xray-check}
 xbad=0
+if [ -n "${XRAY_MODULE:-}" ] && [ ! -x "$XR" ]; then
+  echo "Отсутствует обязательный Xray для проверки модуля" >&2
+  exit 2
+fi
 if [ -x "$XR" ]; then
   xok=0; xskip=0
   for f in "$dir"/xray/*.json; do
@@ -65,6 +69,7 @@ if [ -x "$XR" ]; then
       rm -f "$tmp" "$log"
     fi
   done
+  if [ "$xok" -eq 0 ]; then echo "Нет принятых конфигураций Xray" >&2; exit 1; fi
   echo "Xray $("$XR" version 2>/dev/null | head -1 | awk '{print $2}'): принято $xok, отвергнуто $xbad" \
     "$([ "$xskip" -gt 0 ] && echo "· модулю не отдаются (VLESS без TLS, вид для встроенного ядра): $xskip")"
 fi

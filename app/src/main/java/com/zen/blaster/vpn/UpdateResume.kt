@@ -26,9 +26,16 @@ class UpdateResume : BroadcastReceiver() {
         if (VpnService.prepare(ctx) != null) return
         try {
             if (prefs.engine == 1) {
-                if (!prefs.awgRunning || prefs.lastAwg.isEmpty()) return
+                if ((!prefs.awgRunning && !prefs.awgLegacyRunning) || prefs.lastAwg.isEmpty()) return
                 Blackbox.note("🔄 Zen обновился, пока работала Amnezia — поднимаю её снова")
-                ZenAwgService.start(ctx, prefs.lastAwg)
+                val cls = if (prefs.awgLegacyRunning) ZenAwgLegacyService::class.java else ZenAwgService::class.java
+                val opts = com.zen.blaster.core.AwgOpts.of(prefs).toJson()
+                prefs.awgOpts = opts
+                ContextCompat.startForegroundService(ctx, Intent(ctx, cls).apply {
+                    action = ZenAwgService.ACTION_START
+                    putExtra(ZenAwgService.EXTRA_PROFILE, prefs.lastAwg)
+                    putExtra(ZenAwgService.EXTRA_OPTS, opts)
+                })
                 return
             }
             if (prefs.connectedKey.isEmpty() || prefs.lastConfig.isEmpty()) return

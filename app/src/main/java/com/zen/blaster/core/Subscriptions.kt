@@ -1,6 +1,8 @@
 package com.zen.blaster.core
 
-import android.util.Base64
+import okio.ByteString.Companion.decodeBase64
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.zen.blaster.model.Node
 import com.zen.blaster.model.Subscription
 import kotlinx.coroutines.Dispatchers
@@ -35,26 +37,83 @@ object Subscriptions {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val DIRECT = listOf("vless://", "hysteria2://", "hy2://", "trojan://", "ss://", "tuic://")
+    private val loadLock = Mutex()
+    private val DIRECT = listOf(
+        "vless://", "vmess://", "hysteria2://", "hy2://", "trojan://", "ss://", "tuic://",
+        "anytls://", "shadowtls://", "socks://", "socks5://", "socks4://", "socks4a://", "ssh://"
+    )
 
     // measure=false — не мерить пинги. Подписки тянутся при каждом открытии
     // приложения, и раньше вместе с ними каждый раз шёл полный замер двухсот
     // серверов. Пинг за десять минут не меняется, а нагрузка от веера —
     // настоящая. Цифры при этом не теряются: их переносят со старого списка.
     suspend fun loadAll(subs: List<Subscription>, gentle: Boolean = false,
-                        measure: Boolean = true): List<Node> =
-            withContext(Dispatchers.IO) {
+                        measure: Boolean = true, alternatives: Map<String, String> = emptyMap()): List<Node> =
+            refresh(subs, gentle, measure, alternatives).nodes
+
+    internal data class Result(val nodes: List<Node>, val renamed: Map<String, String>,
+        val quotas: Map<String, Quotas.Quota>, val stubs: Map<String, String>,
+        val intervalHours: Int, val report: List<String>, val unparsed: List<String>, val subDns: String)
+
+    // Snapshot the metadata under the same lock as the response. Another refresh
+    // can start before the UI resumes on the main thread.
+    internal suspend fun refresh(subs: List<Subscription>, gentle: Boolean,
+        measure: Boolean, alternatives: Map<String, String>): Result = withContext(Dispatchers.IO) {
+        loadLock.withLock {
+            val nodes = loadSources(subs, gentle, measure, alternatives)
+            Result(nodes, renamed.toMap(), quotas.toMap(), stubs.toMap(), minServerIntervalHours,
+                report.toList(), unparsed.toList(), subDns)
+        }
+    }
+
+    private suspend fun loadSources(subs: List<Subscription>, gentle: Boolean,
+                                    measure: Boolean, alternatives: Map<String, String>): List<Node> = coroutineScope {
         unparsed.clear()
+        subDns = ""
+        minServerIntervalHours = 0
+        lastStub = ""
         report.clear()
         stubs.clear()
+        titles.clear()
         val nodes = mutableListOf<Node>()
-        info = ""
         quotas.clear()
         renamed.clear()
         val used = subs.map { it.name }.toMutableSet()
-        for (s in subs) {
+        // Download independently, but parse in source order. The parser owns
+        // per-load metadata, so concurrent requests must not mutate it.
+        val slots = Semaphore(if (gentle) 4 else 8)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(if (gentle) 45 else 32)
+        // A slow provider must not take every slot before other providers get
+        // their first request. Fetch the native format first across the list.
+        val pending = UNION_AGENTS.map { agent ->
+            subs.map { sub ->
+                val url = sub.url.trim()
+                async {
+                    agent to if (DIRECT.any { url.startsWith(it) }) null
+                        else slots.withPermit { get(url, agent, deadline) }
+                }
+            }
+        }
+        for ((index, s) in subs.withIndex()) {
             report += "▪ ${s.name}"
-            val part = fetchOne(s.url)
+            val responses = pending.map { it[index].await() }
+            lastStub = ""
+            val part = try {
+                val primary = fetchOne(s.url, responses, deadline)
+                val alternate = alternatives[s.url]
+                if (primary.isEmpty() && alternate != null) {
+                    val agent = UNION_AGENTS.first()
+                    val response = slots.withPermit { get(alternate, agent, deadline) }
+                    val fallback = fetchOne(alternate, listOf(agent to response), deadline)
+                    if (fallback.isNotEmpty()) stubs.remove(s.url)
+                    fallback
+                } else primary
+            }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    report += "Не удалось разобрать источник (${e.javaClass.simpleName})"
+                    emptyList()
+                }
             // Подписка звалась адресом сервера, а панель назвала себя сама —
             // берём её имя («SiriusVPN 🚀 Ultra» вместо второго «s.creati.men»).
             val title = titles[s.url].orEmpty()
@@ -108,7 +167,7 @@ object Subscriptions {
         "v2rayNG/1.9.16",
         "v2rayN/6.42",
         "Streisand/1.6.30",
-        "Shadowrocket/2.2.ardo",
+        "Shadowrocket/2.2.0",
         "sing-box/1.11.0",
         "NekoBox/1.3.1",
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36",
@@ -158,7 +217,9 @@ object Subscriptions {
     // Копится за всю загрузку и показывается в журнале одним списком.
     val unparsed = java.util.Collections.synchronizedList(mutableListOf<String>())
 
-    private suspend fun fetchOne(url: String): List<Node> {
+    private data class Reply(val code: Int, val body: String, val quota: String?, val title: String?, val interval: Int?)
+
+    private fun fetchOne(url: String, responses: List<Pair<String, Reply?>>, deadline: Long): List<Node> {
         val u = url.trim()
         if (DIRECT.any { u.startsWith(it) }) return listOfNotNull(parseLine(u))
 
@@ -182,22 +243,29 @@ object Subscriptions {
                 "${n.uuid}${n.password}${n.auth}|${n.sni}|$plain"
         }
 
-        // Первый заход — тремя именами разом.
-        val union = coroutineScope {
-            UNION_AGENTS.map { a -> async(Dispatchers.IO) { a to get(u, a) } }.awaitAll()
+        if (responses.none { it.second != null }) {
+            report += "Нет ответа от источника за отведённое время"
+            return emptyList()
         }
-        // «Связи нет» — это когда не ответил НИКТО. Если хоть один ответ дошёл,
-        // работаем с ним: у одного из трёх запросов может быть свой таймаут,
-        // свой 429 от панели, своя осечка сети — терять из-за неё всю подписку
-        // нельзя, иначе список серверов пропадает на ровном месте.
-        if (union.all { it.second == null }) return emptyList()
-        if (info.isNotEmpty()) { report += "   📊 $info"; info = "" }
+        val headers = responses.mapNotNull { it.second }.filter { it.code in 200..299 }
+        headers.mapNotNull { it.interval }.filter { it > 0 }.minOrNull()?.let { h ->
+            if (minServerIntervalHours == 0 || h < minServerIntervalHours) minServerIntervalHours = h
+        }
+        val title = headers.firstNotNullOfOrNull { it.title }
+        val quota = headers.firstNotNullOfOrNull { it.quota }
+        userInfo(quota, title)?.let { report += "   📊 $it" }
+        titleOf(title).takeIf { it.isNotEmpty() }?.let { titles[url] = it }
+        Quotas.parse(quota)?.let { quotas[url] = it }
         val merged = LinkedHashMap<String, Node>()
         val gotFrom = mutableListOf<String>()
-        for ((agent, res) in union) {
+        val parsed = HashSet<String>()
+        for ((agent, res) in responses) {
             val short = agent.substringBefore('/')
             if (res == null) { report += "$short: не ответил"; continue }
-            var part = decode(res.second)
+            if (res.code !in 200..299) { report += "$short: HTTP ${res.code}"; continue }
+            if (!parsed.add(res.body)) { report += "$short: такой же ответ"; continue }
+            lastStub = ""
+            var part = decode(res.body)
             // «Нода» на 0.0.0.0 или 127.x — не сервер, а табличка панели
             // («🚨 Подписка закончилась»): 01.11.2026 у Пантеры такая попадала
             // в список, выбиралась, и клиент «подключался» в пустоту.
@@ -206,29 +274,16 @@ object Subscriptions {
                 if (fake.size == part.size) lastStub = fake.joinToString(" · ") { it.name.trim() }.take(200)
                 part = part - fake.toSet()
             }
-            report += "$short: HTTP ${res.first}, ${res.second.length} симв. → ${part.size} нод"
-            if (res.second.trimStart().let { it.startsWith("{") || it.startsWith("[") })
-                XrayConfigParser.groups(res.second).take(6).forEach { report += "   ⚖ $it" }
-            // ОТВЕТИЛА, НО НИ ОДНОЙ НОДЫ — САМЫЙ ОБИДНЫЙ СЛУЧАЙ.
-            //
-            // Подписка жива, тело пришло, а разобрать мы его не смогли: панель
-            // отдала формат, которого мы не знаем. Со стороны это выглядит как
-            // «серверы пропали» — и ровно так и выглядело у Lunaire, где
-            // Hiddify-шаблон отдаёт девять килобайт и ноль нод, а ноды из него
-            // уходят в «нет в подписке» и перестают отвечать.
-            //
-            // Без начала тела в журнале понять причину нельзя, а гадать по
-            // симптому — это то, чем мы занимались неделями. Показываем ровно
-            // столько, чтобы опознать формат: ключи или первые строки. Токен
-            // из URL сюда не попадает — это тело ответа, а не адрес.
+            report += "$short: HTTP ${res.code}, ${res.body.length} симв. → ${part.size} нод"
+            if (res.body.trimStart().let { it.startsWith("{") || it.startsWith("[") })
+                XrayConfigParser.groups(res.body).take(6).forEach { report += "   ⚖ $it" }
             if (part.isEmpty() && lastStub.isNotEmpty()) {
                 report += "   ↳ заглушка панели: $lastStub"
                 stubs[url] = lastStub
                 lastStub = ""
-            } else if (part.isEmpty() && res.second.isNotBlank()) {
-                val head = res.second.trim().take(110)
-                    .replace('\n', '⏎').replace('\r', ' ')
-                report += "   ↳ не разобрано, начало: $head"
+            } else if (part.isEmpty() && res.body.isNotBlank()) {
+                val kind = if (res.body.trimStart().startsWith("<")) "HTML вместо подписки" else "формат не распознан"
+                report += "   ↳ $kind"
             }
             if (part.isEmpty()) continue
             gotFrom += short
@@ -269,62 +324,51 @@ object Subscriptions {
             return merged.values.toList()
         }
 
-        // Никто из троих не признал — перебираем остальные имена по одному.
-        for (agent in AGENTS) {
-            val body = try {
-                http.newCall(
-                    Request.Builder().url(u)
-                        .header("User-Agent", agent)
-                        // Без этого некоторые панели отдают HTML-страницу
-                        // личного кабинета вместо самой подписки.
-                        .header("Accept", "*/*")
-                        .device(u)
-                        .build()
-                ).execute().use { it.body?.string() ?: "" }
-            } catch (e: Exception) {
-                // СВЯЗИ НЕТ — и перебирать имена клиентов бессмысленно.
-                //
-                // Имя клиента меняет только СОДЕРЖИМОЕ ответа, а не то,
-                // доходит ли запрос вообще. Первая версия этого не различала
-                // и в день ограничений долбилась восемь раз по пятнадцать
-                // секунд в каждую молчащую подписку: загрузка списка вместо
-                // полуминуты занимала больше десяти минут.
-                return emptyList()
-            }
-            if (body.isBlank()) return emptyList()   // ответ пустой — то же самое
-
-            val nodes = decode(body)
+        // A provider error is not an invitation to send eight more requests.
+        if (headers.isEmpty() || stubs.containsKey(url)) return emptyList()
+        for (agent in AGENTS.filterNot { it in UNION_AGENTS }.take(2)) {
+            val reply = get(u, agent, deadline) ?: break
+            if (reply.code !in 200..299) break
+            val nodes = decode(reply.body)
             if (nodes.isNotEmpty()) {
                 lastAgent = agent.substringBefore('/')
                 return nodes
             }
-            // Сервер ОТВЕТИЛ, но нод нет — вот тут имя клиента и решает:
-            // панель отдала «приложение не поддерживается». Пробуем следующее.
         }
+        if (headers.any { it.body.trimStart().startsWith("<") })
+            stubs[url] = "Пришла страница сайта. Нужна ссылка на подписку."
         return emptyList()
     }
 
-    // Один поход за подпиской. null — связи нет (это НЕ то же самое, что
-    // «панель не дала нод»: в первом случае перебирать имена бессмысленно).
-    // Возвращаем и код ответа: «панель молчит» и «панель отдала 403» лечатся
-    // по-разному, а со стороны выглядят одинаково — пустым списком.
-    private fun get(url: String, agent: String): Pair<Int, String>? = try {
-        client().newCall(
-            Request.Builder().url(url)
-                .header("User-Agent", agent)
-                .header("Accept", "*/*")
-                .device(url)
-                .build()
-        ).execute().use { r ->
-            // Что панель говорит о самой подписке — трафик, срок, имя. Берём
-            // из первого ответа, где это есть: у всех имён клиента оно одно.
-            if (info.isEmpty()) userInfo(r.header("subscription-userinfo"), r.header("profile-title"))
-                ?.let { info = it }
-            titleOf(r.header("profile-title")).takeIf { it.isNotEmpty() }?.let { titles[url] = it }
-            Quotas.parse(r.header("subscription-userinfo"))?.let { quotas[url] = it }
-            r.code to (r.body?.string() ?: "")
+    private fun get(url: String, agent: String, deadline: Long): Reply? {
+        val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+        if (remaining <= 0) return null
+        return try {
+            val call = client().newCall(Request.Builder().url(url)
+                .header("User-Agent", agent).header("Accept", "*/*").device(url).build())
+            call.timeout().timeout(minOf(remaining, 15_000L), TimeUnit.MILLISECONDS)
+            call.execute().use { r ->
+                Reply(r.code, readBodyLimited(r.body), r.header("subscription-userinfo"), r.header("profile-title"),
+                    r.header("profile-update-interval")?.trim()?.toIntOrNull())
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private const val MAX_SUB_BYTES = 4 * 1024 * 1024
+    private fun readBodyLimited(body: okhttp3.ResponseBody?): String {
+        val ins = body?.byteStream() ?: return ""
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = ins.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > MAX_SUB_BYTES) throw java.io.IOException("Ответ подписки слишком большой")
+            out.write(buf, 0, n)
         }
-    } catch (e: Exception) { null }
+        return out.toString("UTF-8")
+    }
 
     // Заголовки панелей (profile-title) по адресу подписки и подписки,
     // которые на этой загрузке получили имя из заголовка.
@@ -337,7 +381,7 @@ object Subscriptions {
     }
 
     private fun titleOf(raw: String?): String = raw?.let {
-        if (it.startsWith("base64:")) try { String(Base64.decode(it.removePrefix("base64:"), Base64.DEFAULT)) }
+        if (it.startsWith("base64:")) try { it.removePrefix("base64:").decodeBase64()?.utf8().orEmpty() }
             catch (_: Exception) { "" } else it
     }.orEmpty().replace(Regex("\\s*-:\\d+\\s*$"), "").trim().take(40)
 
@@ -371,7 +415,6 @@ object Subscriptions {
 
     // «upload=0; download=20143; total=5368709120; expire=1797890054» →
     // «0,0 из 5,0 ГБ · до 23.12.2026». Пусто — панель ничего не сказала.
-    @Volatile var info: String = ""
     // Счётчики лимитов по адресу подписки за эту загрузку (см. Quotas).
     val quotas = java.util.concurrent.ConcurrentHashMap<String, Quotas.Quota>()
     private fun userInfo(raw: String?, title: String?): String? {
@@ -382,7 +425,7 @@ object Subscriptions {
         val total = parts["total"]?.toLongOrNull() ?: 0
         val exp = parts["expire"]?.toLongOrNull() ?: 0
         val name = title?.let {
-            if (it.startsWith("base64:")) try { String(Base64.decode(it.removePrefix("base64:"), Base64.DEFAULT)) }
+            if (it.startsWith("base64:")) try { it.removePrefix("base64:").decodeBase64()?.utf8().orEmpty() }
                 catch (_: Exception) { "" } else it
         }.orEmpty().trim()
         val out = mutableListOf<String>()
@@ -424,7 +467,12 @@ object Subscriptions {
     }
 
     // Разбор тела подписки: голые ссылки, base64 или base64 с переносами.
-    internal fun decode(body: String): List<Node> {
+    internal fun decode(input: String): List<Node> {
+        val trimmed = input.trim().removePrefix("\uFEFF").trimStart()
+        if (trimmed.isEmpty() || trimmed.startsWith("<")) return emptyList()
+        // Decode the envelope before dispatch: JSON and VMess may also be wrapped.
+        val body = if (trimmed.startsWith("{") || trimmed.startsWith("[") || "://" in trimmed)
+            trimmed else trimmed.decodeBase64()?.utf8()?.trim()?.removePrefix("\uFEFF")?.trimStart() ?: trimmed
         // Подписка может отдавать не ссылки, а готовые конфиги Xray в JSON —
         // так делает Capybara. Раньше мы искали в теле «://», не находили и
         // докладывали «ни одного сервера», хотя серверы были.
@@ -450,14 +498,7 @@ object Subscriptions {
             return emptyList()
         }
 
-        val direct = Regex("(vless|hysteria2|hy2|tuic|trojan|ss)://")
-        val text = if (direct.containsMatchIn(body)) body
-        else try {
-            // Панели переносят base64 по строкам и иногда шлют url-safe вариант.
-            val clean = body.trim().replace("\n", "").replace("\r", "")
-                .replace('-', '+').replace('_', '/')
-            String(Base64.decode(clean, Base64.DEFAULT))
-        } catch (e: Exception) { body }
+        val text = body
 
         // Считаем не только то, что разобрали, но и то, что НЕ разобрали.
         //
@@ -471,7 +512,7 @@ object Subscriptions {
         for (raw in text.lines()) {
             val line = raw.trim()
             if (line.isEmpty()) continue
-            val n = parseLine(line)
+            val n = runCatching { parseLine(line) }.getOrNull()
             if (n != null) { out += n; continue }
             if (line.contains("://")) lost += safeShape(line)
         }
@@ -496,26 +537,30 @@ object Subscriptions {
     private val FAKE_HOSTS = setOf("0.0.0.0", "127.0.0.1", "::", "::1", "localhost", "")
     private fun placeholder(n: Node) = n.addr.trim('[', ']') in FAKE_HOSTS || n.port <= 1
 
-    // Как показать непонятую ссылку, ничего не выдав: схема, хост и длина.
+    // Содержимое неизвестной ссылки в журнал не пишем.
     private fun safeShape(line: String): String {
-        val scheme = line.substringBefore("://", "?")
-        val tail = line.substringAfter("://", "")
-        val host = tail.substringAfterLast('@').substringBefore('?')
-            .substringBefore('#').take(40)
-        return "$scheme:// … @$host (${line.length} симв.)"
+        val scheme = line.substringBefore("://", "?").takeIf { it.matches(Regex("[a-zA-Z0-9+.-]{1,16}")) } ?: "?"
+        return "$scheme:// … (${line.length} симв.)"
     }
 
-    private fun parseLine(line: String): Node? = when {
+    internal fun parseLine(line: String): Node? = when {
         line.startsWith("vless://") -> parseVless(line)
         line.startsWith("vmess://") -> parseVmess(line)
         line.startsWith("hysteria2://") || line.startsWith("hy2://") -> parseHy2(line)
         line.startsWith("tuic://") -> parseTuic(line)
         line.startsWith("trojan://") -> parseTrojan(line)
         line.startsWith("ss://") -> parseSs(line)
+        line.startsWith("anytls://") -> parseAnyTls(line)
+        line.startsWith("shadowtls://") -> parseShadowTls(line)
+        line.startsWith("socks5://") || line.startsWith("socks://") ||
+            line.startsWith("socks4://") || line.startsWith("socks4a://") -> parseSocks(line)
+        line.startsWith("ssh://") -> parseSsh(line)
         else -> null
     }
 
-    private fun dec(s: String) = try { URLDecoder.decode(s, "UTF-8") } catch (e: Exception) { s }
+    internal fun dec(s: String) = try {
+        URLDecoder.decode(s.replace("+", "%2B"), "UTF-8")
+    } catch (e: Exception) { s }
     private fun params(qs: String): Map<String, String> =
         qs.split("&").mapNotNull { val i = it.indexOf('='); if (i < 0) null else dec(it.substring(0, i)) to dec(it.substring(i + 1)) }.toMap()
 
@@ -610,7 +655,9 @@ object Subscriptions {
             // JSON в параметре fm, как extra у XHTTP. Только ядро Xray.
             fm = p["fm"] ?: "",
             seed = p["seed"] ?: "", headerType = p["headerType"] ?: "",
-            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]))
+            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]),
+            echConfig = p["ech"] ?: p["ech_config"] ?: "",
+            echQueryServer = p["ech_q"] ?: p["ech_query"] ?: "")
     }
 
     // VMESS — ССЫЛКА, КОТОРУЮ МЫ ГОДАМИ ТЕРЯЛИ.
@@ -627,8 +674,7 @@ object Subscriptions {
     private fun parseVmess(l: String): Node? {
       return try {
         val raw = l.removePrefix("vmess://").trim()
-        val json = String(Base64.decode(
-            raw.replace('-', '+').replace('_', '/'), Base64.DEFAULT))
+        val json = raw.decodeBase64()?.utf8() ?: return null
         val o = org.json.JSONObject(json)
         fun str(vararg keys: String): String {
             for (k in keys) {
@@ -702,26 +748,112 @@ object Subscriptions {
         val p = u.q
         return Node("Trojan", u.name, u.host, u.port, password = dec(u.user),
             sni = p["sni"] ?: p["peer"] ?: "", alpn = p["alpn"] ?: "", fp = p["fp"] ?: "",
-            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]))
+            transport = p["type"] ?: "tcp", path = p["path"] ?: "", host = p["host"] ?: "",
+            serviceName = p["serviceName"] ?: "", security = p["security"] ?: "tls",
+            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]),
+            echConfig = p["ech"] ?: p["ech_config"] ?: "",
+            echQueryServer = p["ech_q"] ?: p["ech_query"] ?: "")
+    }
+
+    private fun parseAnyTls(l: String): Node? {
+        val u = splitUri(l, "anytls") ?: return null
+        val p = u.q
+        return Node(
+            "AnyTLS", u.name, u.host, u.port,
+            password = dec(u.user),
+            sni = p["sni"] ?: p["peer"] ?: "",
+            pbk = p["pbk"] ?: "",
+            sid = p["sid"] ?: "",
+            fp = p["fp"] ?: "",
+            alpn = p["alpn"] ?: "",
+            security = "tls",
+            insecure = truthy(p["insecure"]) || truthy(p["allowInsecure"]),
+            echConfig = p["ech"] ?: p["ech_config"] ?: "",
+            echQueryServer = p["ech_q"] ?: p["ech_query"] ?: "",
+        )
+    }
+
+    private fun parseShadowTls(l: String): Node? {
+        val u = splitUri(l, "shadowtls") ?: return null
+        val p = u.q
+        val ver = (p["version"] ?: p["v"])?.toIntOrNull()?.takeIf { it in 1..3 } ?: 3
+        return Node(
+            "ShadowTLS", u.name, u.host, u.port,
+            password = dec(u.user),
+            sni = p["sni"] ?: p["host"] ?: p["peer"] ?: "",
+            fp = p["fp"] ?: "",
+            alpn = p["alpn"] ?: "",
+            version = ver,
+            security = "tls",
+            insecure = truthy(p["insecure"]) || truthy(p["allowInsecure"]),
+        )
+    }
+
+    private fun parseSocks(l: String): Node? {
+        val scheme = l.substringBefore("://").lowercase()
+        val u = splitUri(l, scheme, defPort = 1080) ?: return null
+        val c = u.user.indexOf(':')
+        val user = if (c < 0) dec(u.user) else dec(u.user.substring(0, c))
+        val pass = if (c < 0) "" else dec(u.user.substring(c + 1))
+        val ver = if (scheme.startsWith("socks4")) 4 else 5
+        val s4a = scheme == "socks4a"
+        return Node(
+            "SOCKS", u.name, u.host, u.port,
+            username = user, password = pass,
+            version = ver, mode = if (s4a) "4a" else "",
+            security = "none",
+        )
+    }
+
+    private fun parseSsh(l: String): Node? {
+        val u = splitUri(l, "ssh", defPort = 22) ?: return null
+        val p = u.q
+        val c = u.user.indexOf(':')
+        val user = if (c < 0) dec(u.user) else dec(u.user.substring(0, c))
+        val pass = if (c < 0) "" else dec(u.user.substring(c + 1))
+        return Node(
+            "SSH", u.name, u.host, u.port,
+            username = user, password = pass,
+            sshPrivateKey = p["pk"] ?: p["privateKey"] ?: "",
+            sshPassphrase = p["passphrase"] ?: "",
+            security = "none",
+        )
     }
 
     // «1», «true», «yes» — панели пишут по-разному, значение одно.
     private fun truthy(v: String?) = v != null && v.lowercase() in setOf("1", "true", "yes")
 
     private fun parseSs(l: String): Node? {
-        var body = l.substring(5); var name = ""
+        var body = l.substring(5); var name = ""; var qs = ""
         val h = body.indexOf('#'); if (h >= 0) { name = dec(body.substring(h + 1)); body = body.substring(0, h) }
+        val qm = body.indexOf('?'); if (qm >= 0) { qs = body.substring(qm + 1); body = body.substring(0, qm) }
         val at = body.lastIndexOf('@'); if (at < 0) return null
-        val userinfo = body.substring(0, at); val host = body.substring(at + 1)
+        val userinfo = body.substring(0, at); val host = body.substring(at + 1).substringBefore('/')
         val creds = try {
-            val d = String(Base64.decode(userinfo, Base64.DEFAULT)); if (d.contains(':')) d else dec(userinfo)
+            val d = userinfo.decodeBase64()?.utf8().orEmpty(); if (d.contains(':')) d else dec(userinfo)
         } catch (e: Exception) { dec(userinfo) }
         val c = creds.indexOf(':'); if (c < 0) return null
         val cc = host.lastIndexOf(':'); if (cc < 0) return null
-        return Node("Shadowsocks", name.ifEmpty { host.substring(0, cc) }, host.substring(0, cc),
+        val rawHost = host.substring(0, cc).trim('[', ']')
+        var stVer = 0; var stHost = ""; var stPass = ""
+        val plugin = params(qs)["plugin"].orEmpty()
+        if (plugin.startsWith("shadow-tls")) {
+            val kv = plugin.split(';').mapNotNull { seg ->
+                val eq = seg.indexOf('='); if (eq < 0) null else seg.substring(0, eq).trim() to seg.substring(eq + 1).trim()
+            }.toMap()
+            stVer = kv["version"]?.toIntOrNull()?.takeIf { it in 1..3 } ?: 3
+            stHost = kv["host"].orEmpty()
+            stPass = kv["password"].orEmpty()
+        }
+        return Node("Shadowsocks", name.ifEmpty { rawHost }, rawHost,
             host.substring(cc + 1).toIntOrNull() ?: return null,
-            method = creds.substring(0, c), password = creds.substring(c + 1))
+            method = creds.substring(0, c), password = creds.substring(c + 1),
+            security = if (stVer in 1..3) "tls" else "none",
+            shadowTlsVersion = stVer, shadowTlsHost = stHost, shadowTlsPassword = stPass)
     }
+
+    @Volatile var minServerIntervalHours: Int = 0
+        private set
 
     // Сколько держать удачную цифру пинга при осечках следующих замеров.
     const val PING_HOLD = 60 * 60_000L
@@ -883,16 +1015,33 @@ object Subscriptions {
         return -1                              // сказать нечего
     }
 
+    private val SAFE_HOST = Regex("^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$")
+
+    internal fun isSafePingTarget(addr: String): Boolean {
+        val a = addr.trim()
+        if (a.isEmpty() || a.startsWith("-")) return false
+        return Resolver.isIpLiteral(a) || SAFE_HOST.matches(a)
+    }
+
     // Одиночный эхо-запрос через системный ping. Цифру берём из вывода, а не
     // по секундомеру вокруг процесса: запуск процесса сам по себе стоит
     // десятки миллисекунд и приписал бы их серверу.
-    private fun icmpProbe(addr: String): Int? = try {
-        val bin = if (addr.contains(':')) "/system/bin/ping6" else "/system/bin/ping"
-        val p = ProcessBuilder(bin, "-c", "1", "-W", "1", "-n", addr)
-            .redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().use { it.readText() }
-        p.destroy()
-        Regex("time=([0-9.]+)").find(out)
-            ?.groupValues?.get(1)?.toDouble()?.toInt()?.coerceAtLeast(1)
-    } catch (_: Exception) { null }
+    private fun icmpProbe(addr: String): Int? {
+        val clean = addr.trim().trim('[', ']')
+        if (!isSafePingTarget(clean)) return null
+        return try {
+            val bin = if (clean.contains(':')) "/system/bin/ping6" else "/system/bin/ping"
+            val p = ProcessBuilder(bin, "-c", "1", "-W", "1", "-n", "--", clean)
+                .redirectErrorStream(true).start()
+            val out = StringBuilder()
+            val reader = kotlin.concurrent.thread(isDaemon = true) {
+                try { p.inputStream.bufferedReader().use { out.append(it.readText().take(4096)) } } catch (_: Throwable) {}
+            }
+            val ok = p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+            if (!ok) { p.destroyForcibly(); p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) }
+            reader.join(500)
+            Regex("time=([0-9.]+)").find(out.toString())
+                ?.groupValues?.get(1)?.toDouble()?.toInt()?.coerceAtLeast(1)
+        } catch (_: Exception) { null }
+    }
 }

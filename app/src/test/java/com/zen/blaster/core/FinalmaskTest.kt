@@ -97,12 +97,12 @@ class Hy2ChainmailTest {
         return (0 until outs.length()).map { outs.getJSONObject(it) }.first { it.optString("type") == "hysteria2" }
     }
 
-    @Test fun singboxSinglePortBecomesRange() {
+    @Test fun singboxKeepsSinglePortStable() {
         val o = boxHy2(node(""))
-        assertFalse(o.has("server_port"))
-        assertEquals("443:443", o.getJSONArray("server_ports").getString(0))
-        assertEquals("10s", o.getString("hop_interval"))
-        assertEquals("25s", o.getString("hop_interval_max"))
+        assertEquals(443, o.getInt("server_port"))
+        assertFalse(o.has("server_ports"))
+        assertFalse(o.has("hop_interval"))
+        assertFalse(o.has("hop_interval_max"))
     }
 
     @Test fun singboxKeepsProviderRange() {

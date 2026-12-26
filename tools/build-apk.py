@@ -117,7 +117,7 @@ def publish_bundle(store, source, plan, expected):
         publisher = staging / "tools/publish-zen.sh"
         publisher.parent.mkdir()
         publisher.symlink_to(store / "tools/publish-zen.sh")
-        notes = f"Обновлено встроенное ядро sing-box до {plan['core'].removeprefix('v')}."
+        notes = plan.get("notes") or f"Обновлено встроенное ядро sing-box до {plan['core'].removeprefix('v')}."
         subprocess.run([publisher, notes], env={**os.environ, "ZEN_SRC": str(source)}, check=True)
         check_channel(staged, catalog, plan, expected)
         # Публикатор сохраняет старый манифест и комплект APK. Сверяем

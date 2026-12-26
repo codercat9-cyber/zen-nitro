@@ -98,7 +98,7 @@ object NodeConfig {
         val race = raceable(ctx, prefs, n)
         val viaXray = when (pinned) {
             1 -> XrayEngine.handles(n) && XrayEngine.available(ctx)
-            2 -> XrayEngine.available(ctx)
+            2 -> (XrayEngine.handles(n) || XrayEngine.bothPossible(n)) && XrayEngine.available(ctx)
             else -> race || prefersXray(ctx, prefs, n)
         }
         val fp = if (prefs.armor) ConfigBuilder.pickFingerprint() else ""
@@ -114,12 +114,13 @@ object NodeConfig {
         else ""
         val (hyDown, hyUp) = brutal(ctx, prefs)
         val aiNodes = aiExits(ctx, prefs, n)
+        val apps = AppRouting.from(prefs)
         val box = ConfigBuilder.build(
             n, prefs.geoRouting, prefs.ipv6, true, dpiOn, prefs.geoDir(), prefs.armor, viaXray,
             prefs.proxyMode, front,
             hyDown = hyDown, hyUp = hyUp,
             slowLink = NetInfo.slowMobile(ctx),
-            bypassApps = if (prefs.geoRouting) prefs.splitApps() else emptySet(),
+            bypassApps = apps.bypass, includeApps = apps.include,
             lanProxy = prefs.lanProxy, lanUser = prefs.lanUser,
             lanPass = if (prefs.lanProxy) prefs.ensureLanPass() else prefs.lanPass,   // раздача — только с паролем
             localProxy = prefs.tunnelMode == "tun_proxy", localUser = prefs.localUser,
