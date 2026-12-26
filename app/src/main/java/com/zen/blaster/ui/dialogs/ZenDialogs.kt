@@ -16,11 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,19 +36,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.zen.blaster.core.Blackbox
 import com.zen.blaster.core.DnsChoice
 import com.zen.blaster.core.LocalProbe
 import com.zen.blaster.core.NetInfo
-import com.zen.blaster.core.Prefs
 import com.zen.blaster.ui.components.ZenLabelChip
 import com.zen.blaster.ui.components.ZenModeOption
 import com.zen.blaster.ui.components.ZenTextField
 import com.zen.blaster.ui.state.ZenUiBridge
 import com.zen.blaster.ui.state.ZenUiConstants
 import com.zen.blaster.ui.theme.LocalZenSemanticColors
-import com.zen.blaster.ui.theme.ZEN_TITLE_FONTS
 import com.zen.blaster.ui.theme.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -399,127 +392,6 @@ fun BatteryDialog(bridge: ZenUiBridge) {
         },
         dismissButton = {
             TextButton(shape = ZenControlShape, onClick = { bridge.showBattery.value = false }) { Text("Не сейчас") }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun TitleDialog(bridge: ZenUiBridge) {
-    val cs = MaterialTheme.colorScheme
-    val sliderState = remember {
-        SliderState(
-            value = bridge.titleSize.intValue.toFloat(),
-            trackRange = Prefs.TITLE_MIN.toFloat()..Prefs.TITLE_MAX.toFloat(),
-        )
-    }
-    LaunchedEffect(bridge.titleSize.intValue) {
-        val v = bridge.titleSize.intValue.toFloat()
-        if (sliderState.value != v) {
-            sliderState.value = v
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = { bridge.showTitleDlg.value = false },
-        title = { Text("Надпись сверху", style = MaterialTheme.typography.headlineSmall) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = "Шрифт",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = cs.primary,
-                    modifier = Modifier
-                        .padding(bottom = 6.dp)
-                        .semantics { heading() },
-                )
-                ZEN_TITLE_FONTS.forEachIndexed { i, (name, family) ->
-                    val on = i == bridge.titleFont.intValue
-                    Surface(
-                        color = if (on) cs.secondaryContainer else cs.surfaceContainer,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .clip(MaterialTheme.shapes.small)
-                            .selectable(selected = on, role = Role.RadioButton) {
-                                bridge.titleFont.intValue = i
-                                bridge.prefs.titleFont = i
-                            },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = on, onClick = null)
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 4.dp),
-                            ) {
-                                Text(
-                                    text = bridge.titleText.value.ifBlank { "ZEN NITRO" },
-                                    color = if (on) cs.onSecondaryContainer else cs.onSurface,
-                                    fontFamily = family,
-                                    fontSize = 18.sp,
-                                )
-                                Text(
-                                    text = name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (on) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "Размер — ${sliderState.value.toInt()}",
-                    style = MaterialTheme.typography.titleSmall.tabular(),
-                    color = cs.primary,
-                )
-                Slider(
-                    state = sliderState,
-                    onValueChange = {
-                        sliderState.value = it
-                        bridge.titleSize.intValue = it.toInt()
-                    },
-                    onValueChangeFinished = { bridge.prefs.titleSize = bridge.titleSize.intValue },
-                )
-                Spacer(Modifier.height(8.dp))
-                ZenTextField(
-                    value = bridge.titleText.value,
-                    onValueChange = {
-                        val s = it.replace("\n", " ").take(24)
-                        bridge.titleText.value = s
-                        bridge.prefs.titleText = s
-                    },
-                    label = { Text("Свой текст") },
-                    placeholder = { Text("ZEN NITRO") },
-                    supportingText = { Text("Пусто — вернётся «ZEN NITRO». До 24 знаков.") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(shape = ZenControlShape, onClick = { bridge.showTitleDlg.value = false }) { Text("Готово") }
-        },
-        dismissButton = {
-            TextButton(
-                shape = ZenControlShape,
-                onClick = {
-                    bridge.titleText.value = ""
-                    bridge.prefs.titleText = ""
-                    bridge.titleFont.intValue = 0
-                    bridge.prefs.titleFont = 0
-                    bridge.titleSize.intValue = 30
-                    bridge.prefs.titleSize = 30
-                },
-            ) { Text("Сбросить") }
         },
     )
 }

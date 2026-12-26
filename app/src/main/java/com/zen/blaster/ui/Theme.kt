@@ -20,18 +20,10 @@ import com.zen.blaster.ui.theme.lightSemanticColors
 import com.zen.blaster.ui.theme.resolveZenColorScheme
 import com.zen.blaster.ui.theme.toDarkColorScheme
 import com.zen.blaster.ui.theme.ZEN_THEMES as FULL_THEMES
-import com.zen.blaster.ui.theme.ZEN_TITLE_FONTS as FULL_TITLE_FONTS
-import com.zen.blaster.ui.theme.ZenGothic as FULL_GOTHIC
-import com.zen.blaster.ui.theme.ZenGothicHeavy as FULL_GOTHIC_HEAVY
-import com.zen.blaster.ui.theme.zenTitleFont as fullZenTitleFont
 
 // Реэкспорт для обратной совместимости во время миграции и для существующих ссылок.
 typealias ZenPalette = FullZenPalette
 val ZEN_THEMES = FULL_THEMES
-val ZenGothic = FULL_GOTHIC
-val ZenGothicHeavy = FULL_GOTHIC_HEAVY
-val ZEN_TITLE_FONTS = FULL_TITLE_FONTS
-fun zenTitleFont(i: Int) = fullZenTitleFont(i)
 
 private val paletteState = mutableStateOf(ZEN_THEMES[0])
 private val themeModeState = mutableStateOf(ZenThemeMode.DARK)

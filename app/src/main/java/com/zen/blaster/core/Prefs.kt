@@ -1147,9 +1147,9 @@ class Prefs(context: Context) {
     // тап по ней открывает выбор. Пустой текст = «ZEN NITRO».
     var titleText: String
         get() = sp.getString("titleText", "") ?: ""
-        set(v) = sp.edit().putString("titleText", v.take(24)).apply()
+        set(v) = sp.edit().putString("titleText", titleInput(v)).apply()
 
-    // Номер из ZEN_TITLE_FONTS. Дописывать шрифты только в конец списка.
+    // Стабильный идентификатор гарнитуры. Порядок в меню не влияет на настройки.
     var titleFont: Int
         get() = sp.getInt("titleFont", 0)
         set(v) = sp.edit().putInt("titleFont", v).apply()

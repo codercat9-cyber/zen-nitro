@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,7 +64,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.zen.blaster.ui.dialogs.AppPickerSheet
 import com.zen.blaster.ui.dialogs.AwgEditorDialog
 import com.zen.blaster.ui.dialogs.BatteryDialog
@@ -83,7 +81,9 @@ import com.zen.blaster.ui.screens.LogsTab
 import com.zen.blaster.ui.screens.SettingsTab
 import com.zen.blaster.ui.state.ZenUiBridge
 import com.zen.blaster.ui.state.ZenUiConstants
-import com.zen.blaster.ui.theme.zenTitleFont
+import com.zen.blaster.ui.theme.ZenTitle
+import com.zen.blaster.ui.theme.titleFace
+import com.zen.blaster.ui.theme.TitleSideInset
 
 // Метки вкладок — точные строки, завязаны на TalkBack и автотесты tools/zen-cores.sh.
 private data class ZenNavItem(
@@ -341,18 +341,12 @@ private fun ZenControls(
                 tint = if (modesActive) cs.primary else cs.onSurface, modifier = Modifier.size(22.dp))
         }
         Box(
-            modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 88.dp)
+            modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = TitleSideInset)
                 .heightIn(min = 48.dp)
                 .clickable(role = Role.Button, onClickLabel = "Настроить надпись сверху", onClick = onTitleClick),
             contentAlignment = Alignment.Center
         ) {
-            var fit by remember(title, titleFont, titleSizeSp) { mutableIntStateOf(titleSizeSp) }
-            Text(
-                text = title, color = cs.onSurface, fontFamily = zenTitleFont(titleFont),
-                fontSize = fit.sp, lineHeight = (fit + 6).sp, letterSpacing = (-0.5).sp,
-                textAlign = TextAlign.Center,
-                onTextLayout = { if (it.lineCount > 1 && fit > 16) fit-- },
-            )
+            ZenTitle(title, titleFace(titleFont), titleSizeSp, cs.onSurface)
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onRefreshClick, enabled = !subsLoading, modifier = Modifier.size(44.dp)) {
