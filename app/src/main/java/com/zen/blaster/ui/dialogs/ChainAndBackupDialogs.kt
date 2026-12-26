@@ -2,7 +2,7 @@ package com.zen.blaster.ui.dialogs
 
 import com.zen.blaster.ui.components.ZenChoices
 import com.zen.blaster.ui.components.ZenChoice
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -94,7 +94,7 @@ fun ChainAndSelectorDialog(
         shape = ZenSheetShape,
         containerColor = cs.surfaceContainer,
         scrimColor = sem.scrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenSquare, color = sem.dragHandle) },
+        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenControlShape, color = sem.dragHandle) },
     ) {
         Column(
             modifier = Modifier
@@ -148,10 +148,10 @@ fun ChainAndSelectorDialog(
                                     color = cs.onSurface,
                                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                 )
-                                TextButton(shape = ZenSquare, onClick = {
+                                TextButton(shape = ZenControlShape, onClick = {
                                     if (bridge.chooseProfile("chain:" + ch.id)) onDismiss()
                                 }) { Text("Подключить") }
-                                TextButton(shape = ZenSquare, enabled = bridge.prefs.tunnelProfile != "chain:" + ch.id, onClick = {
+                                TextButton(shape = ZenControlShape, enabled = bridge.prefs.tunnelProfile != "chain:" + ch.id, onClick = {
                                     chains.removeAt(idx)
                                     bridge.prefs.saveChains(chains.toList())
                                 }) { Text("Удалить", color = sem.danger) }
@@ -220,10 +220,10 @@ fun ChainAndSelectorDialog(
                                     color = cs.onSurface,
                                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                 )
-                                TextButton(shape = ZenSquare, onClick = {
+                                TextButton(shape = ZenControlShape, onClick = {
                                     if (bridge.chooseProfile("auto:" + s.id)) onDismiss()
                                 }) { Text("Подключить") }
-                                TextButton(shape = ZenSquare, enabled = bridge.prefs.tunnelProfile != "auto:" + s.id, onClick = {
+                                TextButton(shape = ZenControlShape, enabled = bridge.prefs.tunnelProfile != "auto:" + s.id, onClick = {
                                     selectors.removeAt(idx)
                                     bridge.prefs.saveAutoSelectors(selectors.toList())
                                 }) { Text("Удалить", color = sem.danger) }
@@ -261,11 +261,11 @@ fun ChainAndSelectorDialog(
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(shape = ZenSquare, onClick = onDismiss) { Text("Закрыть") }
+                TextButton(shape = ZenControlShape, onClick = onDismiss) { Text("Закрыть") }
                 Spacer(Modifier.weight(1f))
                 if (tab == 0) {
                     Button(
-                        shape = ZenSquare,
+                        shape = ZenControlShape,
                         onClick = {
                             val cp = ChainProfile(UUID.randomUUID().toString(), chainName.trim().ifEmpty { "Цепочка" }, pickedKeys.toList())
                             val res = Chains.validate(cp, nodeMap)
@@ -283,7 +283,7 @@ fun ChainAndSelectorDialog(
                     ) { Text("Сохранить цепочку") }
                 } else {
                     Button(
-                        shape = ZenSquare,
+                        shape = ZenControlShape,
                         onClick = {
                             val sp = AutoSelectorProfile(
                                 id = UUID.randomUUID().toString(),
@@ -382,12 +382,12 @@ fun BackupAndWebDavSection(bridge: ZenUiBridge) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Button(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = { exportFile.launch("zen-backup.znb") },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) { Text("Экспорт") }
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = { importFile.launch(arrayOf("*/*")) },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) { Text("Импорт") }
@@ -405,7 +405,7 @@ fun BackupAndWebDavSection(bridge: ZenUiBridge) {
             Text("Для восстановления понадобится этот пароль. Он не сохраняется.", style = MaterialTheme.typography.bodySmall)
             ZenToggleRow("Через туннель", viaTunnel) { viaTunnel = it }
             FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(shape = ZenSquare, onClick = {
+                FilledTonalButton(shape = ZenControlShape, onClick = {
                     saveCreds()
                     scope.launch {
                         status = withContext(Dispatchers.IO) {
@@ -417,7 +417,7 @@ fun BackupAndWebDavSection(bridge: ZenUiBridge) {
                         }
                     }
                 }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Тест") }
-                Button(shape = ZenSquare, enabled = encPass.isNotBlank(), onClick = {
+                Button(shape = ZenControlShape, enabled = encPass.isNotBlank(), onClick = {
                     saveCreds()
                     scope.launch {
                         status = withContext(Dispatchers.IO) {
@@ -433,7 +433,7 @@ fun BackupAndWebDavSection(bridge: ZenUiBridge) {
                         }
                     }
                 }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Загрузить") }
-                FilledTonalButton(shape = ZenSquare, enabled = encPass.isNotBlank(), onClick = {
+                FilledTonalButton(shape = ZenControlShape, enabled = encPass.isNotBlank(), onClick = {
                     saveCreds()
                     scope.launch {
                         val msg = withContext(Dispatchers.IO) {

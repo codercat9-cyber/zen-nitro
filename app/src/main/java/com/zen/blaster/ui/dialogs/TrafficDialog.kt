@@ -2,7 +2,7 @@ package com.zen.blaster.ui.dialogs
 
 import com.zen.blaster.ui.components.ZenChoices
 import com.zen.blaster.ui.components.ZenChoice
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -174,7 +174,7 @@ fun TrafficDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(shape = ZenSquare, onClick = onDismiss) { Text("Закрыть") }
+            TextButton(shape = ZenControlShape, onClick = onDismiss) { Text("Закрыть") }
         },
     )
 }

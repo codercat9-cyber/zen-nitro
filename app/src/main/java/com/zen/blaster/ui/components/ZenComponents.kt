@@ -1,6 +1,6 @@
 package com.zen.blaster.ui.components
 
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -525,9 +525,9 @@ fun ZenThemePicker(
                                     Box(
                                         modifier = Modifier
                                             .size(16.dp)
-                                            .clip(ZenSquare)
+                                            .clip(ZenControlShape)
                                             .background(swatch)
-                                            .border(1.dp, t.outline, ZenSquare),
+                                            .border(1.dp, t.outline, ZenControlShape),
                                     )
                                 }
                             }
@@ -678,7 +678,7 @@ fun ZenChoice(
 ) {
     FilterChip(
         selected = selected,
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = onClick,
         leadingIcon = icon ?: if (selected) {
             { Icon(Icons.Outlined.Check, null, modifier = Modifier.size(16.dp)) }
@@ -693,11 +693,11 @@ fun ZenSwitch(checked: Boolean) {
     val cs = MaterialTheme.colorScheme
     Box(
         modifier = Modifier.size(44.dp, 24.dp)
-            .background(if (checked) cs.primary else cs.surfaceContainerHigh)
-            .border(1.dp, if (checked) cs.primary else cs.outline)
+            .background(if (checked) cs.primary else cs.surfaceContainerHigh, ZenControlShape)
+            .border(1.dp, if (checked) cs.primary else cs.outline, ZenControlShape)
             .padding(4.dp),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
-        Box(Modifier.size(16.dp).background(if (checked) cs.onPrimary else cs.onSurfaceVariant))
+        Box(Modifier.size(16.dp).background(if (checked) cs.onPrimary else cs.onSurfaceVariant, MaterialTheme.shapes.extraSmall))
     }
 }

@@ -2,7 +2,7 @@ package com.zen.blaster.ui.dialogs
 
 import com.zen.blaster.ui.components.ZenChoices
 import com.zen.blaster.ui.components.ZenChoice
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -109,7 +109,7 @@ fun AwgEditorDialog(
         shape = ZenSheetShape,
         containerColor = cs.surfaceContainer,
         scrimColor = sem.scrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenSquare, color = sem.dragHandle) },
+        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenControlShape, color = sem.dragHandle) },
     ) {
         Column(
             modifier = Modifier
@@ -181,7 +181,7 @@ fun AwgEditorDialog(
                     }
                     else -> {
                         FilledTonalButton(
-                            shape = ZenSquare,
+                            shape = ZenControlShape,
                             onClick = {
                                 val b = AwgValidator.generateBaits(3)
                                 i1 = b["i1"].orEmpty()
@@ -213,10 +213,10 @@ fun AwgEditorDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(shape = ZenSquare, onClick = onDismiss) { Text("Отмена") }
+                TextButton(shape = ZenControlShape, onClick = onDismiss) { Text("Отмена") }
                 Spacer(Modifier.weight(1f))
                 Button(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     enabled = issues.isEmpty(),
                     onClick = { onSave(buildCandidate()) },
                     modifier = Modifier.heightIn(min = 48.dp),

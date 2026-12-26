@@ -1,6 +1,6 @@
 package com.zen.blaster.ui.screens
 
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -170,7 +170,7 @@ fun HomeTab(
                         modifier = Modifier
                             .width(32.dp)
                             .height(4.dp)
-                            .background(cs.onSurfaceVariant.copy(alpha = 0.42f), ZenSquare),
+                            .background(cs.onSurfaceVariant.copy(alpha = 0.42f), ZenControlShape),
                     )
                     Spacer(Modifier.height(16.dp))
                     if (!isAwg && profile == null) {
@@ -317,7 +317,7 @@ private fun SplitRuRow(bridge: ZenUiBridge) {
     ) {
         FilterChip(
             selected = on,
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = { bridge.toggleSplitRu(!on) },
             border = null,
             colors = FilterChipDefaults.filterChipColors(
@@ -342,7 +342,7 @@ private fun SplitRuRow(bridge: ZenUiBridge) {
         if (on || bridge.prefs.splitMode == "include") {
             AssistChip(
                 onClick = { bridge.showAppPicker.value = true },
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 border = null,
                 colors = AssistChipDefaults.assistChipColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -536,7 +536,7 @@ private fun UpdateButton(bridge: ZenUiBridge) {
     val cs = MaterialTheme.colorScheme
 
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { if (ready) bridge.installUpdate() else bridge.downloadUpdate() },
         enabled = !busy,
         modifier = Modifier

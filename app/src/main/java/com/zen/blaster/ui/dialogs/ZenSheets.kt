@@ -9,7 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.core.graphics.drawable.toBitmap
 import com.zen.blaster.ui.components.ZenChoices
 import com.zen.blaster.ui.components.ZenChoice
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -120,7 +120,7 @@ fun ServerPickerSheet(
         shape = ZenSheetShape,
         containerColor = cs.surfaceContainerHigh,
         scrimColor = sem.scrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenSquare, color = sem.dragHandle) },
+        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenControlShape, color = sem.dragHandle) },
     ) {
         Box(
             modifier = Modifier
@@ -217,7 +217,7 @@ fun ServerPickerSheet(
                             .padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        TextButton(shape = ZenSquare, onClick = { showAll = !showAll }) {
+                        TextButton(shape = ZenControlShape, onClick = { showAll = !showAll }) {
                             Text(
                                 text = buildString {
                                     append("Всего ${visible.size}")
@@ -230,7 +230,7 @@ fun ServerPickerSheet(
                         }
                         if (dead.isNotEmpty()) {
                             TextButton(
-                                shape = ZenSquare,
+                                shape = ZenControlShape,
                                 onClick = {
                                     if (confirmDead) {
                                         confirmDead = false
@@ -258,7 +258,7 @@ fun ServerPickerSheet(
                             }
                         }
                         if (dismissedCount > 0) {
-                            TextButton(shape = ZenSquare, onClick = { bridge.restoreDismissed() }) {
+                            TextButton(shape = ZenControlShape, onClick = { bridge.restoreDismissed() }) {
                                 Text(
                                     text = "Вернуть убранные: $dismissedCount",
                                     style = MaterialTheme.typography.labelMedium.tabular(),
@@ -534,7 +534,7 @@ private fun ColumnScope.AwgPickerBody(bridge: ZenUiBridge) {
                         modifier = Modifier.padding(top = 12.dp, end = 4.dp),
                     )
                     TextButton(
-                        shape = ZenSquare,
+                        shape = ZenControlShape,
                         onClick = {
                             bridge.showPicker.value = false
                             bridge.editAwg.value = p
@@ -542,7 +542,7 @@ private fun ColumnScope.AwgPickerBody(bridge: ZenUiBridge) {
                         },
                     ) { Text("Изм.") }
                     TextButton(
-                        shape = ZenSquare,
+                        shape = ZenControlShape,
                         onClick = {
                             val keep = bridge.awgProfiles.getOrNull(bridge.selectedAwg.intValue)?.name
                             bridge.prefs.removeAwgProfile(i)
@@ -585,7 +585,7 @@ fun AppPickerSheet(bridge: ZenUiBridge) {
         shape = ZenSheetShape,
         containerColor = cs.surfaceContainerHigh,
         scrimColor = sem.scrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenSquare, color = sem.dragHandle) },
+        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenControlShape, color = sem.dragHandle) },
     ) {
         Column(
             modifier = Modifier
@@ -632,13 +632,13 @@ fun AppPickerSheet(bridge: ZenUiBridge) {
                     )
                     FlowRow(modifier = Modifier.padding(horizontal = 12.dp)) {
                         TextButton(
-                            shape = ZenSquare,
+                            shape = ZenControlShape,
                             onClick = {
                                 save(chosen + all.orEmpty().filter { it.ru }.map { it.pkg })
                             },
                         ) { Text("Все российские") }
                         Spacer(Modifier.width(4.dp))
-                        TextButton(shape = ZenSquare, onClick = { save(emptySet()) }) {
+                        TextButton(shape = ZenControlShape, onClick = { save(emptySet()) }) {
                             Text("Снять все", color = cs.onSurfaceVariant)
                         }
                     }
@@ -696,7 +696,7 @@ fun AppPickerSheet(bridge: ZenUiBridge) {
             }
 
             Button(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 enabled = splitMode != "include" || chosen.isNotEmpty(),
                 onClick = {
                     bridge.applyRouting(splitMode, chosen)

@@ -377,11 +377,18 @@ class MainActivity : ComponentActivity() {
 
     // Ядро Amnezia живёт в отдельном процессе, поэтому шлёт состояние
     // broadcast'ами — обычный колбэк через границу процесса не пролезет.
+    private val serviceLog: (String) -> Unit = { message -> runOnUiThread { log(message) } }
+
     private val awgReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context?, i: Intent?) {
             if (i == null) return
             // В журнал строку уже записала сама служба (процесс :awg) — здесь только экран.
             i.getStringExtra(ZenAwgService.B_LOG)?.let { log(it, journal = false) }
+            if (engine.intValue != 1) {
+                if (i.hasExtra(ZenAwgService.B_CONNECTED) && !i.getBooleanExtra(ZenAwgService.B_CONNECTED, false))
+                    com.zen.blaster.vpn.AwgProtect.unbind(this@MainActivity)
+                return
+            }
             i.getStringExtra(ZenAwgService.B_STAGE)?.let { Stats.stage.value = it }
             if (i.hasExtra(ZenAwgService.B_UP)) Stats.up.value = i.getLongExtra(ZenAwgService.B_UP, 0)
             if (i.hasExtra(ZenAwgService.B_DOWN)) Stats.down.value = i.getLongExtra(ZenAwgService.B_DOWN, 0)
@@ -400,7 +407,7 @@ class MainActivity : ComponentActivity() {
             if (i.hasExtra(ZenAwgService.B_CONNECTED)) {
                 val on = i.getBooleanExtra(ZenAwgService.B_CONNECTED, false)
                 if (!on) awgPeer.value = null
-                connState.intValue = if (on) 2 else 0
+                connState.intValue = if (on) 2 else if (reconnectJob?.isActive == true) 1 else 0
                 if (on) Stats.since.value = System.currentTimeMillis() else Stats.reset()
                 // Пока Amnezia поднята — наши сокеты мимо её туннеля через её службу.
                 if (on) com.zen.blaster.vpn.AwgProtect.bind(this@MainActivity)
@@ -501,16 +508,28 @@ class MainActivity : ComponentActivity() {
                 android.provider.Settings.Secure.ANDROID_ID).orEmpty()
         } catch (_: Throwable) { "" }.ifEmpty { prefs.deviceFingerprint() + "-" + android.os.Build.MODEL }
 
-        ZenVpnService.onLog = { runOnUiThread { log(it) } }
+        ZenVpnService.onLog = serviceLog
         ZenVpnService.onCoreReject = { k -> if (k == "reality-xray") xrayRealCert = true else coreRejected = true }
         // Служба сама ушла на другую ноду — показать это в списке и на главной.
         ZenVpnService.onNodeSwitch = { runOnUiThread { restoreSelection(); pingTick.intValue++ } }
         ZenVpnService.onState = { on -> runOnUiThread {
+            // Callbacks posted by an older screen or tunnel can arrive after a switch.
+            if (ZenVpnService.onLog !== serviceLog || engine.intValue == 1 ||
+                on != ZenVpnService.isConnected) return@runOnUiThread
             // Служба погасла из-за сбоя подъёма (Xray не принял конфиг, ядро
             // упало на старте) посреди подключения — это провал попытки, а не
             // «выключили»: держим «Подключение…», сторож сам пойдёт дальше.
-            connState.intValue = if (on) 2
-                else if (ZenVpnService.failStop && connState.intValue == 1) 1 else 0
+            val profileFailed = !on && ZenVpnService.failStop && prefs.tunnelProfile.isNotEmpty() && prefs.vpnEnabled
+            connState.intValue = when {
+                on -> 2
+                reconnectJob?.isActive == true -> 1
+                profileFailed -> {
+                    toast("Профиль не подключился. Проверьте журнал")
+                    0
+                }
+                ZenVpnService.failStop && connState.intValue == 1 -> 1
+                else -> 0
+            }
             // ТУННЕЛЬ ПОДНЯЛСЯ — ЗНАЧИТ НОДА ЖИВАЯ, ЧЕМ БЫ ОНА НИ ОТВЕЧАЛА
             // НА ПРОБЫ. У глухих Hysteria2 это единственное доказательство
             // жизни: пинга у них не будет никогда (открыт один UDP-порт, и
@@ -874,7 +893,7 @@ class MainActivity : ComponentActivity() {
                     else nodes.getOrNull(selected.intValue)?.name.orEmpty()
             }
             !on && engine.intValue != 1 && (ZenVpnService.active || ZenVpnService.running) && !ZenVpnService.blocked -> {
-                if (connState.intValue == 2) connState.intValue = 1
+                if (!ZenVpnService.failStop || connState.intValue == 2) connState.intValue = 1
             }
             // «Подключение…» не трогаем: туннель может как раз подниматься.
             !on && connState.intValue == 2 -> { connState.intValue = 0; Stats.reset() }
@@ -897,11 +916,13 @@ class MainActivity : ComponentActivity() {
         awgWatch?.cancel(); awgWatch = null
         spRef?.unregisterOnSharedPreferenceChangeListener(prefsListener)
         spRef = null
-        ZenVpnService.onLog = null
-        ZenVpnService.onCoreReject = null
-        ZenVpnService.onNodeSwitch = null
-        ZenVpnService.onState = null
-        com.zen.blaster.core.DnsCacheManager.onLog = null
+        if (ZenVpnService.onLog === serviceLog) {
+            ZenVpnService.onLog = null
+            ZenVpnService.onCoreReject = null
+            ZenVpnService.onNodeSwitch = null
+            ZenVpnService.onState = null
+            if (!ZenVpnService.active) com.zen.blaster.core.DnsCacheManager.onLog = null
+        }
         try { unregisterReceiver(awgReceiver) } catch (_: Throwable) {}
         super.onDestroy()
     }
@@ -2162,6 +2183,7 @@ class MainActivity : ComponentActivity() {
     private fun scheduleReconnect(delayMs: Long = 900L, noFront: Boolean = false, awg: Boolean = false) {
         reconnectJob?.cancel()
         val gen = ++connectAttempt
+        connState.intValue = 1
         reconnectJob = lifecycleScope.launch {
             delay(delayMs)
             if (gen != connectAttempt) return@launch

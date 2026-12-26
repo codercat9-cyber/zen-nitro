@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import com.zen.blaster.MainActivity
 import com.zen.blaster.core.ByeDpi
 import com.zen.blaster.core.Stats
+import com.zen.blaster.core.XrayCompatibility
 import com.zen.blaster.core.XrayEngine
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
@@ -71,8 +72,8 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // видит «нет интернета» и не понимает, почему.
         @Volatile var blocked: Boolean = false
 
-        var onLog: ((String) -> Unit)? = null
-        var onState: ((Boolean) -> Unit)? = null
+        @Volatile var onLog: ((String) -> Unit)? = null
+        @Volatile var onState: ((Boolean) -> Unit)? = null
         // ОСТАНОВКА ИЗ-ЗА СБОЯ ПОДЪЁМА, А НЕ РУКОЙ (4.0.1).
         //
         // 09.12.2026 12:44, Tele2: Xray не принял конфиг (код 23), служба
@@ -684,7 +685,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                 // писалось «модуль», а строкой ниже — «откат на встроенное».
                 val viaModule = com.zen.blaster.core.CoreModules.active(this,
                     com.zen.blaster.core.CoreModules.XRAY) != null &&
-                    !XrayEngine.builtinNext && !XrayEngine.bareVless(cfg)
+                    !XrayEngine.builtinNext && XrayCompatibility.builtinReason(cfg) == null
                 say("🚀 Ядро Xray ${XrayEngine.version(this, builtin = !viaModule)}" +
                     (if (viaModule) " (модуль)" else "") + " — поднимаю…")
                 if (!XrayEngine.start(this, cfg) { msg -> sayCore(msg) }) {
@@ -1149,6 +1150,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
         blocked = false
         Stats.blocked.value = false
         running = false
+        channelProven = false
         starting.set(false)
         reconnects = 0
         // Человек отключился сам — со следующего запуска отсчёт с чистого листа.
@@ -1433,7 +1435,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     if (misses >= 2) say("✅ Канал восстановился после $misses промахов")
                     misses = 0
                     silenceSince = 0L
-                    heldAlive()
+                    heldAlive(sg)
                     netBack()
                     // Пинг через туннель вдруг втрое хуже обычного — похоже, сота
                     // сбросила на медленную полосу. Встряхиваем радио (keepmts).
@@ -1460,7 +1462,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     }
                     misses = 0
                     silenceSince = 0L
-                    heldAlive()
+                    heldAlive(sg)
                     netBack()
                     clearWaitStage()
                     noNetLogged = false
@@ -1583,7 +1585,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
                         if (movingRecently(pat) || rxGrewAt >= probeStarted) {
                             misses = 0
                             silenceSince = 0L
-                            heldAlive()
+                            heldAlive(sg)
                             netBack()
                             clearWaitStage()
                         } else if (pick != null) {
@@ -2095,9 +2097,11 @@ class ZenVpnService : VpnService(), PlatformInterface {
     }
 
     // Удержанный туннель ожил — теперь он «Подключено» по-честному.
-    private fun heldAlive() {
-        if (!held) return
+    private fun heldAlive(sg: Int) {
+        if (!held || !running || !statsRunning || statsGen.get() != sg) return
         held = false
+        // The current stats worker saw a tunnel reply or incoming traffic.
+        channelProven = true
         up = true
         reconnects = 0; certStreak = 0
         failSince = 0L; failedNodes.clear(); hops = 0; lastRefused = false
@@ -3003,7 +3007,7 @@ class ZenVpnService : VpnService(), PlatformInterface {
     private fun startXrayRacing(cfg: String, gen: Int) {
         val viaModule = com.zen.blaster.core.CoreModules.active(this,
             com.zen.blaster.core.CoreModules.XRAY) != null &&
-            !XrayEngine.builtinNext && !XrayEngine.bareVless(cfg)
+            !XrayEngine.builtinNext && XrayCompatibility.builtinReason(cfg) == null
         XrayEngine.preclaim()
         val xFirst = raceOrder?.firstOrNull() == com.zen.blaster.core.ConfigBuilder.RACE_XRAY
         say("🏁 Гонка ядер: sing-box и Xray ${XrayEngine.version(this, builtin = !viaModule)}" +

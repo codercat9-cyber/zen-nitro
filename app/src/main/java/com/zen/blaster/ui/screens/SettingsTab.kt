@@ -2,7 +2,7 @@ package com.zen.blaster.ui.screens
 
 import com.zen.blaster.ui.components.ZenChoices
 import com.zen.blaster.ui.components.ZenChoice
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -183,7 +183,7 @@ fun SettingsTab(
             "подписки, профили Amnezia и настройки — одним нажатием",
         ) {
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = { bridge.sendTransfer() },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
@@ -203,12 +203,12 @@ fun SettingsTab(
         card(Icons.Outlined.AddLink, "Редактор ноды и QR", "форма, JSON и QR из галереи") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = { bridge.editNode.value = null; bridge.showNodeEditor.value = true },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { Text("Новая нода") }
                 FilledTonalButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         bridge.editNode.value = bridge.nodes.getOrNull(bridge.selected.intValue)
                         bridge.showNodeEditor.value = true
@@ -220,7 +220,7 @@ fun SettingsTab(
         }
         card(Icons.AutoMirrored.Outlined.AltRoute, "Цепочки и AutoSelector", "мультихоп и свой автовыбор") {
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = { bridge.showChainsDlg.value = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
@@ -238,7 +238,7 @@ fun SettingsTab(
         ZenSectionLabel("Данные")
         card(Icons.Outlined.Speed, "История трафика", "за день, неделю, месяц и квартал") {
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = { bridge.showTraffic.value = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("Открыть график трафика") }
@@ -407,7 +407,7 @@ fun SettingsTab(
                 modifier = Modifier.padding(top = 6.dp),
             )
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = { bridge.showTitleDlg.value = true },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -503,7 +503,7 @@ private fun EngineSection(bridge: ZenUiBridge) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Button(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     if (text.isNotBlank()) {
                         bridge.importAwg(text)
@@ -513,7 +513,7 @@ private fun EngineSection(bridge: ZenUiBridge) {
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) { Text("Добавить") }
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     val s = bridge.clipboardText()
                     if (s.isNullOrBlank()) bridge.log("⚠️ Буфер обмена пуст") else bridge.importAwg(s)
@@ -526,12 +526,12 @@ private fun EngineSection(bridge: ZenUiBridge) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = { bridge.editAwg.value = null; bridge.showAwgEditor.value = true },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) { Text("Создать AWG") }
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     bridge.editAwg.value = bridge.awgProfiles.getOrNull(bridge.selectedAwg.intValue)
                     bridge.showAwgEditor.value = true
@@ -629,7 +629,7 @@ private fun ServersInlineSection(bridge: ZenUiBridge) {
             }
         }
     Button(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { bridge.loadServers() },
         modifier = Modifier
             .fillMaxWidth()
@@ -637,7 +637,7 @@ private fun ServersInlineSection(bridge: ZenUiBridge) {
             .heightIn(min = 48.dp),
     ) { Text("Обновить и загрузить серверы") }
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { bridge.autoSelectBest() },
         modifier = Modifier
             .fillMaxWidth()
@@ -658,7 +658,7 @@ private fun SubscriptionsSection(
 
     com.zen.blaster.core.SubscriptionSources.groups(subs).forEach { group ->
         var expanded by remember(group) { mutableStateOf(false) }
-        if (group.size > 1) TextButton(shape = ZenSquare, onClick = { expanded = !expanded }) {
+        if (group.size > 1) TextButton(shape = ZenControlShape, onClick = { expanded = !expanded }) {
             Text(if (expanded) "Свернуть ссылки" else "Показать все ссылки (${group.size})")
         }
         for (s in if (expanded) group else group.take(1)) {
@@ -682,7 +682,7 @@ private fun SubscriptionsSection(
                     )
                 }
                 if (group.size == 1 || expanded) TextButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         val removed = s
                         bridge.prefs.removeSubscription(s.url)
@@ -719,7 +719,7 @@ private fun SubscriptionsSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Button(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 val lines = input.split('\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }
                 if (lines.isEmpty()) return@Button
@@ -739,7 +739,7 @@ private fun SubscriptionsSection(
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
         ) { Text("Добавить") }
         FilledTonalButton(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 val t = bridge.clipboardText().orEmpty()
                 if (t.isNotBlank()) input = t.trim() else bridge.log("⚠️ Буфер обмена пуст")
@@ -798,7 +798,7 @@ private fun ManualLinksSection(bridge: ZenUiBridge) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Button(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 val v = link.trim()
                 if (v.contains("://")) {
@@ -811,7 +811,7 @@ private fun ManualLinksSection(bridge: ZenUiBridge) {
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
         ) { Text("Добавить") }
         FilledTonalButton(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 val s = bridge.clipboardText()?.trim()
                 if (s.isNullOrEmpty() || !s.contains("://")) bridge.log("⚠️ В буфере нет ссылки")
@@ -837,7 +837,7 @@ private fun ManualLinksSection(bridge: ZenUiBridge) {
                 modifier = Modifier.weight(1f),
             )
             TextButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     mine.forEach { bridge.prefs.removeManualLink(it) }
                     bridge.dropSubNodes("Свои ссылки", "Вкладка «Свои ссылки»")
@@ -858,7 +858,7 @@ private fun ManualLinksSection(bridge: ZenUiBridge) {
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         bridge.prefs.removeManualLink(l)
                         if (bridge.prefs.manualLinks().isEmpty()) bridge.dropSubNodes("Свои ссылки", "Последняя своя ссылка")
@@ -949,7 +949,7 @@ private fun EmergencyServersSection(bridge: ZenUiBridge) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Button(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 val v = wlLink.trim()
                 if (v.contains("://")) {
@@ -962,7 +962,7 @@ private fun EmergencyServersSection(bridge: ZenUiBridge) {
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
         ) { Text("В аварийные") }
         FilledTonalButton(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 val s = bridge.clipboardText()?.trim()
                 if (s.isNullOrEmpty() || !s.contains("://")) bridge.log("⚠️ В буфере нет ссылки")
@@ -987,7 +987,7 @@ private fun EmergencyServersSection(bridge: ZenUiBridge) {
                 modifier = Modifier.weight(1f),
             )
             TextButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     bridge.prefs.removeWlLink(l)
                     if (bridge.prefs.wlLinks().isEmpty()) bridge.dropSubNodes(ZenUiConstants.WL_GROUP, "Белый список")
@@ -1101,7 +1101,7 @@ private fun TunnelModeSection(bridge: ZenUiBridge) {
             ZenCopyRow("Логин", creds.first) { bridge.copyValue("Логин", creds.first) }
             ZenCopyRow("Пароль", creds.second, secret = true) { bridge.copyValue("Пароль", creds.second) }
             TextButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     bridge.prefs.resetLocalCreds()
                     bridge.log("🔑 Новый логин и пароль локального прокси")
@@ -1151,7 +1151,7 @@ private fun LanShareSection(bridge: ZenUiBridge) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     bridge.prefs.lanPass = ""
                     bridge.prefs.ensureLanPass()
@@ -1159,7 +1159,7 @@ private fun LanShareSection(bridge: ZenUiBridge) {
                 },
             ) { Text("Новый пароль") }
             TextButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     val a = addrs.firstOrNull()?.ip ?: "127.0.0.1"
                     bridge.copyValue("Прокси ПК", "$a:${Prefs.PROXY_PORT} ${bridge.prefs.lanUser} ${bridge.prefs.lanPass}")
@@ -1167,7 +1167,7 @@ private fun LanShareSection(bridge: ZenUiBridge) {
             ) { Text("Скопировать всё") }
         }
         FilledTonalButton(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = { bridge.sharePcConfig() },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text("Конфиг туннеля для ПК (zen-pc.json)") }
@@ -1253,7 +1253,7 @@ private fun DnsResolverSection(bridge: ZenUiBridge) {
         )
     }
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { bridge.checkDns() },
         modifier = Modifier
             .fillMaxWidth()
@@ -1275,7 +1275,7 @@ private fun DnsCacheSection(bridge: ZenUiBridge) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilledTonalButton(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 DnsCacheManager.onLog = { msg -> bridge.log(msg) }
                 DnsCacheManager.flush()
@@ -1294,7 +1294,7 @@ private fun DnsCacheSection(bridge: ZenUiBridge) {
             else -> Triple(cs.surfaceContainerHighest, cs.onSurface, "Проверить DNS")
         }
         Button(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 DnsCacheManager.onLog = { msg -> bridge.log(msg) }
                 bridge.log("🩺 Проверяю DNS…")
@@ -1368,7 +1368,7 @@ private fun SecurityRoutingSection(bridge: ZenUiBridge) {
     var stunText by remember { mutableStateOf("") }
     var stunBusy by remember { mutableStateOf(false) }
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = {
             if (stunBusy) return@FilledTonalButton
             stunBusy = true
@@ -1395,7 +1395,7 @@ private fun SecurityRoutingSection(bridge: ZenUiBridge) {
     }
     if (bridge.splitRu.value) {
         FilledTonalButton(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = { bridge.showAppPicker.value = true },
             modifier = Modifier
                 .fillMaxWidth()
@@ -1424,7 +1424,7 @@ private fun KillSwitchSection(bridge: ZenUiBridge) {
         modifier = Modifier.padding(vertical = 4.dp),
     )
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { bridge.openVpnSettings() },
         modifier = Modifier
             .fillMaxWidth()
@@ -1494,7 +1494,7 @@ private fun RoutingSection(bridge: ZenUiBridge) {
         modifier = Modifier.fillMaxWidth(),
     )
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = {
             val q = testInput.trim()
             if (q.isEmpty()) return@FilledTonalButton
@@ -1545,7 +1545,7 @@ private fun MemorySection(bridge: ZenUiBridge) {
         bridge.prefs.gcMode,
     ) { bridge.prefs.gcMode = it }
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { bridge.respawnXrayOrGc() },
         modifier = Modifier
             .fillMaxWidth()
@@ -1591,7 +1591,7 @@ private fun TuningSection(bridge: ZenUiBridge) {
     ) { bridge.prefs.turbo = it }
     if (bridge.isXiaomiFamily()) {
         FilledTonalButton(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = { bridge.openAutoStartSettings() },
             modifier = Modifier
                 .fillMaxWidth()
@@ -1616,7 +1616,7 @@ private fun TuningSection(bridge: ZenUiBridge) {
         bridge.prefs.tuneMisses = 0
     }
     TextButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = {
             bridge.prefs.tuneStats = "{}"
             Shaper.forget(bridge.prefs)
@@ -1628,7 +1628,7 @@ private fun TuningSection(bridge: ZenUiBridge) {
         bridge.prefs.smartWatch,
     ) { bridge.prefs.smartWatch = it }
     TextButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = {
             WatchBrain.forget(bridge.prefs)
             bridge.toast("Сторож сброшен к базе")
@@ -1675,7 +1675,7 @@ private fun UpdatesSection(bridge: ZenUiBridge) {
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { bridge.checkUpdate(force = true) },
         modifier = Modifier
             .fillMaxWidth()
@@ -1748,7 +1748,7 @@ private fun CoresSection(bridge: ZenUiBridge) {
         )
     }
     FilledTonalButton(
-        shape = ZenSquare,
+        shape = ZenControlShape,
         onClick = { check() },
         enabled = !busy,
         modifier = Modifier
@@ -1761,7 +1761,7 @@ private fun CoresSection(bridge: ZenUiBridge) {
     }
     for (m in offers) {
         Button(
-            shape = ZenSquare,
+            shape = ZenControlShape,
             onClick = {
                 val cat = catalog ?: return@Button
                 if (busy) return@Button
@@ -1802,7 +1802,7 @@ private fun CoresSection(bridge: ZenUiBridge) {
         for ((slot, name) in listOf(CoreModules.XRAY to "Xray", CoreModules.AWG to "Amnezia", CoreModules.AWG_LEGACY to "Amnezia 1.x")) {
             val a = CoreModules.active(ctx, slot) ?: continue
             FilledTonalButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     CoreModules.revert(ctx, slot, "вернули вручную")
                     bridge.log("↩️ $name: модуль ${a.version} снят — дальше встроенное ядро")

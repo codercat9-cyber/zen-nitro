@@ -204,23 +204,9 @@ object XrayEngine {
         Regex("Xray ([0-9.]+)").find(out.toString())?.groupValues?.get(1) ?: "?"
     } catch (_: Throwable) { "?" }
 
-    // Поднимает Xray с готовым конфигом (JSON-строка). Возвращает true, если
-    // процесс жив и SOCKS реально принимает соединения.
-    // VLESS без TLS и без шифрования. Xray 26.10.29+ такой выход до публичного
-    // IP запрещает уже при старте («vless without TLS or other encryption is
-    // prohibited unless the server address is a private IP or domain»), а мы
-    // ещё и подставляем IP вместо имени (resolveServer). Такие ноды всегда
-    // отдаём встроенному ядру, остальные — модулю. Иначе из-за пары нод mKCP
-    // новое ядро нельзя было бы выпускать вовсе (робот поймал 31.10.2026).
-    fun bareVless(configJson: String): Boolean = try {
-        val o = JSONObject(configJson).getJSONArray("outbounds").getJSONObject(0)
-        if (o.optString("protocol") != "vless") false else {
-            val sec = o.optJSONObject("streamSettings")?.optString("security").orEmpty()
-            val enc = o.optJSONObject("settings")?.optJSONArray("vnext")?.optJSONObject(0)
-                ?.optJSONArray("users")?.optJSONObject(0)?.optString("encryption").orEmpty()
-            (sec.isEmpty() || sec == "none") && (enc.isEmpty() || enc == "none")
-        }
-    } catch (_: Throwable) { false }
+    // start() is synchronized. Configuration refusals belong to this group,
+    // not to the module health counter shared across all subscriptions.
+    private var configRejected = false
 
     // Следующий запуск — на встроенном ядре: откат, когда нода не встала на
     // модуле (каскад в MainActivity). Срабатывает один раз.
@@ -235,8 +221,10 @@ object XrayEngine {
             return try { startOnce(ctx, configJson, onLog, claimed = claimed) } finally { forceBuiltin = false }
         }
         builtinNext = false
-        if (CoreModules.active(ctx, CoreModules.XRAY) != null && bareVless(configJson)) {
-            onLog("🧩 VLESS без TLS — беру встроенное ядро Xray: новые модули такое до IP не пускают")
+        val reason = if (CoreModules.active(ctx, CoreModules.XRAY) != null)
+            XrayCompatibility.builtinReason(configJson) else null
+        if (reason != null) {
+            onLog("🧩 $reason — беру встроенное ядро Xray")
             forceBuiltin = true
             return try { startOnce(ctx, configJson, onLog, claimed = claimed) } finally { forceBuiltin = false }
         }
@@ -253,7 +241,7 @@ object XrayEngine {
         // засчитываем ему отказ и тут же пробуем встроенным ядром: человек
         // не должен остаться без ноды из-за свежего модуля.
         val why = lastError
-        val off = CoreModules.report(ctx, CoreModules.XRAY, false, why.take(80))
+        val off = !configRejected && CoreModules.report(ctx, CoreModules.XRAY, false, why.take(80))
         onLog("⚠️ Модуль Xray не поднялся ($why) — запускаю встроенное ядро" +
             (if (off) " · модуль выключен после трёх отказов" else ""))
         forceBuiltin = true
@@ -284,6 +272,7 @@ object XrayEngine {
     private fun startOnce(ctx: Context, configJson: String, onLog: (String) -> Unit,
                           keepPort: Boolean = false, claimed: Boolean = false): Boolean {
         stop()
+        configRejected = false
         val orphans = reapOrphans()
         if (orphans > 0 && !keepPort) onLog("♻️ Погасил брошенный Xray от прошлого запуска ($orphans)")
         val (cmd, fromModule) = command(ctx)
@@ -340,7 +329,12 @@ object XrayEngine {
             // мёртвой — до 12 с впустую. Замер канала после старта и так
             // идёт через Xray; прогрев ему только помогает, ждать его незачем.
             for (i in 1..25) {
-                if (!p.isAlive) { lastError = "процесс Xray завершился (код ${p.exitValue()})"; return false }
+                if (!p.isAlive) {
+                    val code = p.exitValue()
+                    configRejected = code == 23
+                    lastError = "процесс Xray завершился (код $code)"
+                    return false
+                }
                 if (socksAlive()) {
                     Thread({ warmUp(onLog) }, "xray-warmup").apply { isDaemon = true }.start()
                     return true

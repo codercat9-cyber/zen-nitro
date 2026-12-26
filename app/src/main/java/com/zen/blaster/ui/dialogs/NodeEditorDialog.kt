@@ -2,7 +2,7 @@ package com.zen.blaster.ui.dialogs
 
 import com.zen.blaster.ui.components.ZenChoices
 import com.zen.blaster.ui.components.ZenChoice
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.os.Build
@@ -218,7 +218,7 @@ fun NodeEditorDialog(
                 }
             },
             confirmButton = {
-                TextButton(shape = ZenSquare, onClick = { qrBitmap = null; bmp.recycle() }) { Text("Закрыть") }
+                TextButton(shape = ZenControlShape, onClick = { qrBitmap = null; bmp.recycle() }) { Text("Закрыть") }
             },
         )
     }
@@ -229,7 +229,7 @@ fun NodeEditorDialog(
         shape = ZenSheetShape,
         containerColor = cs.surfaceContainer,
         scrimColor = sem.scrim,
-        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenSquare, color = sem.dragHandle) },
+        dragHandle = { BottomSheetDefaults.DragHandle(shape = ZenControlShape, color = sem.dragHandle) },
     ) {
         Column(
             modifier = Modifier
@@ -269,12 +269,12 @@ fun NodeEditorDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { Text("QR из галереи") }
                 FilledTonalButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         val n = buildNodeFromForm() ?: return@FilledTonalButton
                         val uri = ShareLink.toUri(n)
@@ -403,14 +403,14 @@ fun NodeEditorDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                TextButton(shape = ZenSquare, onClick = {
+                TextButton(shape = ZenControlShape, onClick = {
                     val n = buildNodeFromForm() ?: return@TextButton
                     onShare(ShareLink.toUri(n))
                 }) { Text("Ссылка") }
-                TextButton(shape = ZenSquare, onClick = onDismiss) { Text("Отмена") }
+                TextButton(shape = ZenControlShape, onClick = onDismiss) { Text("Отмена") }
                 Spacer(Modifier.weight(1f))
                 Button(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         val out = if (tab == 1) {
                             runCatching {

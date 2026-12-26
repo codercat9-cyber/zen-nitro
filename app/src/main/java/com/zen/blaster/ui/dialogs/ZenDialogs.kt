@@ -2,7 +2,7 @@ package com.zen.blaster.ui.dialogs
 
 import com.zen.blaster.ui.components.ZenChoices
 import com.zen.blaster.ui.components.ZenChoice
-import com.zen.blaster.ui.theme.ZenSquare
+import com.zen.blaster.ui.theme.ZenControlShape
 import android.content.Context
 import android.telephony.TelephonyManager
 import androidx.compose.foundation.layout.Column
@@ -137,7 +137,7 @@ fun LeaksDialog(bridge: ZenUiBridge) {
             }
         },
         confirmButton = {
-            TextButton(shape = ZenSquare, onClick = { bridge.showLeaks.value = false }) { Text("Закрыть") }
+            TextButton(shape = ZenControlShape, onClick = { bridge.showLeaks.value = false }) { Text("Закрыть") }
         },
     )
 }
@@ -184,7 +184,7 @@ fun JournalDialog(bridge: ZenUiBridge) {
                 )
                 Spacer(Modifier.height(8.dp))
                 TextButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         Blackbox.mark(
                             bridge.markNote.value.trim().ifEmpty {
@@ -200,7 +200,7 @@ fun JournalDialog(bridge: ZenUiBridge) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Пометить этот момент") }
                 TextButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         bridge.showJournal.value = false
                         bridge.dumpJournal()
@@ -208,7 +208,7 @@ fun JournalDialog(bridge: ZenUiBridge) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Показать здесь") }
                 TextButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         bridge.showJournal.value = false
                         bridge.shareJournal()
@@ -216,7 +216,7 @@ fun JournalDialog(bridge: ZenUiBridge) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Отправить файлом") }
                 TextButton(
-                    shape = ZenSquare,
+                    shape = ZenControlShape,
                     onClick = {
                         bridge.showJournal.value = false
                         scope.launch(Dispatchers.IO) {
@@ -229,7 +229,7 @@ fun JournalDialog(bridge: ZenUiBridge) {
             }
         },
         confirmButton = {
-            TextButton(shape = ZenSquare, onClick = { bridge.showJournal.value = false }) { Text("Закрыть") }
+            TextButton(shape = ZenControlShape, onClick = { bridge.showJournal.value = false }) { Text("Закрыть") }
         },
     )
 }
@@ -287,7 +287,7 @@ fun ModesDialog(bridge: ZenUiBridge) {
             }
         },
         confirmButton = {
-            TextButton(shape = ZenSquare, onClick = { bridge.showModesDlg.value = false }) { Text("Готово") }
+            TextButton(shape = ZenControlShape, onClick = { bridge.showModesDlg.value = false }) { Text("Готово") }
         },
     )
 }
@@ -365,13 +365,13 @@ fun LabelDialog(name: String, bridge: ZenUiBridge) {
             }
         },
         confirmButton = {
-            TextButton(shape = ZenSquare, onClick = { save(text) }) { Text("Сохранить") }
+            TextButton(shape = ZenControlShape, onClick = { save(text) }) { Text("Сохранить") }
         },
         dismissButton = {
             if (current.isNotEmpty()) {
-                TextButton(shape = ZenSquare, onClick = { save(null) }) { Text("Снять метку", color = sem.danger) }
+                TextButton(shape = ZenControlShape, onClick = { save(null) }) { Text("Снять метку", color = sem.danger) }
             } else {
-                TextButton(shape = ZenSquare, onClick = { bridge.labelFor.value = null }) { Text("Отмена") }
+                TextButton(shape = ZenControlShape, onClick = { bridge.labelFor.value = null }) { Text("Отмена") }
             }
         },
     )
@@ -390,7 +390,7 @@ fun BatteryDialog(bridge: ZenUiBridge) {
         },
         confirmButton = {
             TextButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     bridge.showBattery.value = false
                     bridge.openBatterySettings()
@@ -398,7 +398,7 @@ fun BatteryDialog(bridge: ZenUiBridge) {
             ) { Text("Разрешить") }
         },
         dismissButton = {
-            TextButton(shape = ZenSquare, onClick = { bridge.showBattery.value = false }) { Text("Не сейчас") }
+            TextButton(shape = ZenControlShape, onClick = { bridge.showBattery.value = false }) { Text("Не сейчас") }
         },
     )
 }
@@ -506,11 +506,11 @@ fun TitleDialog(bridge: ZenUiBridge) {
             }
         },
         confirmButton = {
-            TextButton(shape = ZenSquare, onClick = { bridge.showTitleDlg.value = false }) { Text("Готово") }
+            TextButton(shape = ZenControlShape, onClick = { bridge.showTitleDlg.value = false }) { Text("Готово") }
         },
         dismissButton = {
             TextButton(
-                shape = ZenSquare,
+                shape = ZenControlShape,
                 onClick = {
                     bridge.titleText.value = ""
                     bridge.prefs.titleText = ""
