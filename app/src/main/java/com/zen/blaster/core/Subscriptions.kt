@@ -35,7 +35,10 @@ object Subscriptions {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val DIRECT = listOf("vless://", "vmess://", "hysteria2://", "hy2://", "trojan://", "ss://", "tuic://")
+    private val DIRECT = listOf(
+        "vless://", "vmess://", "hysteria2://", "hy2://", "trojan://", "ss://", "tuic://",
+        "anytls://", "shadowtls://", "socks://", "socks5://", "socks4://", "socks4a://", "ssh://"
+    )
 
     // measure=false — не мерить пинги. Подписки тянутся при каждом открытии
     // приложения, и раньше вместе с ними каждый раз шёл полный замер двухсот
@@ -325,6 +328,9 @@ object Subscriptions {
                     ?.let { info = it }
             }
             titleOf(r.header("profile-title")).takeIf { it.isNotEmpty() }?.let { titles[url] = it }
+            r.header("profile-update-interval")?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let { h ->
+                if (minServerIntervalHours == 0 || h < minServerIntervalHours) minServerIntervalHours = h
+            }
             Quotas.parse(r.header("subscription-userinfo"))?.let { quotas[url] = it }
             r.code to readBodyLimited(r.body)
         }
@@ -525,13 +531,18 @@ object Subscriptions {
         return "$scheme:// … @$host (${line.length} симв.)"
     }
 
-    private fun parseLine(line: String): Node? = when {
+    internal fun parseLine(line: String): Node? = when {
         line.startsWith("vless://") -> parseVless(line)
         line.startsWith("vmess://") -> parseVmess(line)
         line.startsWith("hysteria2://") || line.startsWith("hy2://") -> parseHy2(line)
         line.startsWith("tuic://") -> parseTuic(line)
         line.startsWith("trojan://") -> parseTrojan(line)
         line.startsWith("ss://") -> parseSs(line)
+        line.startsWith("anytls://") -> parseAnyTls(line)
+        line.startsWith("shadowtls://") -> parseShadowTls(line)
+        line.startsWith("socks5://") || line.startsWith("socks://") ||
+            line.startsWith("socks4://") || line.startsWith("socks4a://") -> parseSocks(line)
+        line.startsWith("ssh://") -> parseSsh(line)
         else -> null
     }
 
@@ -632,7 +643,9 @@ object Subscriptions {
             // JSON в параметре fm, как extra у XHTTP. Только ядро Xray.
             fm = p["fm"] ?: "",
             seed = p["seed"] ?: "", headerType = p["headerType"] ?: "",
-            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]))
+            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]),
+            echConfig = p["ech"] ?: p["ech_config"] ?: "",
+            echQueryServer = p["ech_q"] ?: p["ech_query"] ?: "")
     }
 
     // VMESS — ССЫЛКА, КОТОРУЮ МЫ ГОДАМИ ТЕРЯЛИ.
@@ -726,28 +739,112 @@ object Subscriptions {
             sni = p["sni"] ?: p["peer"] ?: "", alpn = p["alpn"] ?: "", fp = p["fp"] ?: "",
             transport = p["type"] ?: "tcp", path = p["path"] ?: "", host = p["host"] ?: "",
             serviceName = p["serviceName"] ?: "", security = p["security"] ?: "tls",
-            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]))
+            insecure = truthy(p["allowInsecure"]) || truthy(p["insecure"]),
+            echConfig = p["ech"] ?: p["ech_config"] ?: "",
+            echQueryServer = p["ech_q"] ?: p["ech_query"] ?: "")
+    }
+
+    private fun parseAnyTls(l: String): Node? {
+        val u = splitUri(l, "anytls") ?: return null
+        val p = u.q
+        return Node(
+            "AnyTLS", u.name, u.host, u.port,
+            password = dec(u.user),
+            sni = p["sni"] ?: p["peer"] ?: "",
+            pbk = p["pbk"] ?: "",
+            sid = p["sid"] ?: "",
+            fp = p["fp"] ?: "",
+            alpn = p["alpn"] ?: "",
+            security = "tls",
+            insecure = truthy(p["insecure"]) || truthy(p["allowInsecure"]),
+            echConfig = p["ech"] ?: p["ech_config"] ?: "",
+            echQueryServer = p["ech_q"] ?: p["ech_query"] ?: "",
+        )
+    }
+
+    private fun parseShadowTls(l: String): Node? {
+        val u = splitUri(l, "shadowtls") ?: return null
+        val p = u.q
+        val ver = (p["version"] ?: p["v"])?.toIntOrNull()?.takeIf { it in 1..3 } ?: 3
+        return Node(
+            "ShadowTLS", u.name, u.host, u.port,
+            password = dec(u.user),
+            sni = p["sni"] ?: p["host"] ?: p["peer"] ?: "",
+            fp = p["fp"] ?: "",
+            alpn = p["alpn"] ?: "",
+            version = ver,
+            security = "tls",
+            insecure = truthy(p["insecure"]) || truthy(p["allowInsecure"]),
+        )
+    }
+
+    private fun parseSocks(l: String): Node? {
+        val scheme = l.substringBefore("://").lowercase()
+        val u = splitUri(l, scheme, defPort = 1080) ?: return null
+        val c = u.user.indexOf(':')
+        val user = if (c < 0) dec(u.user) else dec(u.user.substring(0, c))
+        val pass = if (c < 0) "" else dec(u.user.substring(c + 1))
+        val ver = if (scheme.startsWith("socks4")) 4 else 5
+        val s4a = scheme == "socks4a"
+        return Node(
+            "SOCKS", u.name, u.host, u.port,
+            username = user, password = pass,
+            version = ver, mode = if (s4a) "4a" else "",
+            security = "none",
+        )
+    }
+
+    private fun parseSsh(l: String): Node? {
+        val u = splitUri(l, "ssh", defPort = 22) ?: return null
+        val p = u.q
+        val c = u.user.indexOf(':')
+        val user = if (c < 0) dec(u.user) else dec(u.user.substring(0, c))
+        val pass = if (c < 0) "" else dec(u.user.substring(c + 1))
+        return Node(
+            "SSH", u.name, u.host, u.port,
+            username = user, password = pass,
+            sshPrivateKey = p["pk"] ?: p["privateKey"] ?: "",
+            sshPassphrase = p["passphrase"] ?: "",
+            security = "none",
+        )
     }
 
     // «1», «true», «yes» — панели пишут по-разному, значение одно.
     private fun truthy(v: String?) = v != null && v.lowercase() in setOf("1", "true", "yes")
 
     private fun parseSs(l: String): Node? {
-        var body = l.substring(5); var name = ""
+        var body = l.substring(5); var name = ""; var qs = ""
         val h = body.indexOf('#'); if (h >= 0) { name = dec(body.substring(h + 1)); body = body.substring(0, h) }
-        val qm = body.indexOf('?'); if (qm >= 0) body = body.substring(0, qm)
+        val qm = body.indexOf('?'); if (qm >= 0) { qs = body.substring(qm + 1); body = body.substring(0, qm) }
         val at = body.lastIndexOf('@'); if (at < 0) return null
         val userinfo = body.substring(0, at); val host = body.substring(at + 1).substringBefore('/')
         val creds = try {
-            val d = String(Base64.decode(userinfo, Base64.DEFAULT)); if (d.contains(':')) d else dec(userinfo)
+            val raw = Base64.decode(userinfo, Base64.DEFAULT)
+                ?: java.util.Base64.getMimeDecoder().decode(userinfo)
+            val d = String(raw); if (d.contains(':')) d else dec(userinfo)
         } catch (e: Exception) { dec(userinfo) }
         val c = creds.indexOf(':'); if (c < 0) return null
         val cc = host.lastIndexOf(':'); if (cc < 0) return null
         val rawHost = host.substring(0, cc).trim('[', ']')
+        var stVer = 0; var stHost = ""; var stPass = ""
+        val plugin = params(qs)["plugin"].orEmpty()
+        if (plugin.startsWith("shadow-tls")) {
+            val kv = plugin.split(';').mapNotNull { seg ->
+                val eq = seg.indexOf('='); if (eq < 0) null else seg.substring(0, eq).trim() to seg.substring(eq + 1).trim()
+            }.toMap()
+            stVer = kv["version"]?.toIntOrNull()?.takeIf { it in 1..3 } ?: 3
+            stHost = kv["host"].orEmpty()
+            stPass = kv["password"].orEmpty()
+        }
         return Node("Shadowsocks", name.ifEmpty { rawHost }, rawHost,
             host.substring(cc + 1).toIntOrNull() ?: return null,
-            method = creds.substring(0, c), password = creds.substring(c + 1))
+            method = creds.substring(0, c), password = creds.substring(c + 1),
+            security = if (stVer in 1..3) "tls" else "none",
+            shadowTlsVersion = stVer, shadowTlsHost = stHost, shadowTlsPassword = stPass)
     }
+
+    @Volatile var minServerIntervalHours: Int = 0
+        private set
 
     // Сколько держать удачную цифру пинга при осечках следующих замеров.
     const val PING_HOLD = 60 * 60_000L

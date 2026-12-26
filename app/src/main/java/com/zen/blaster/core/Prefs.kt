@@ -140,6 +140,7 @@ class Prefs(context: Context) {
         ConfigBuilder.userBlock = lines(routeBlock)
         ConfigBuilder.userProxy = lines(routeProxy)
         ConfigBuilder.userDirect = lines(routeDirect)
+        ConfigBuilder.structuredRules = RouteRules.parseList(routeRulesJson)
         XrayEngine.memLimitMb = memLimitMb
         XrayEngine.gogc = MemTune.gogc(gcMode)
     }
@@ -1200,6 +1201,71 @@ class Prefs(context: Context) {
     var geoVersion: Int
         get() = sp.getInt("geoVer", 0)
         set(v) = sp.edit().putInt("geoVer", v).apply()
+
+    // Произвольные цепочки прокси (Phase 2).
+    var chainsJson: String
+        get() = sp.getString("chains", "[]") ?: "[]"
+        set(v) = sp.edit().putString("chains", v).apply()
+    fun chains(): List<ChainProfile> = Chains.parseList(chainsJson)
+    fun saveChains(list: List<ChainProfile>) { chainsJson = Chains.serializeList(list); Transfer.autoBackup(ctx, this) }
+
+    // Пользовательские AutoSelector (Phase 2).
+    var autoSelectorsJson: String
+        get() = sp.getString("autoSelectors", "[]") ?: "[]"
+        set(v) = sp.edit().putString("autoSelectors", v).apply()
+    fun autoSelectors(): List<AutoSelectorProfile> = AutoSelector.parseList(autoSelectorsJson)
+    fun saveAutoSelectors(list: List<AutoSelectorProfile>) { autoSelectorsJson = AutoSelector.serializeList(list); Transfer.autoBackup(ctx, this) }
+
+    // Отредактированные / ручные структурированные ноды (Phase 3).
+    var manualNodesJson: String
+        get() = sp.getString("manualNodes", "[]") ?: "[]"
+        set(v) = sp.edit().putString("manualNodes", v).apply()
+
+    // Структурированные правила маршрутизации (Phase 4).
+    var routeRulesJson: String
+        get() = sp.getString("routeRules", "") ?: ""
+        set(v) = sp.edit().putString("routeRules", v).apply()
+
+    // Автообновление подписок (Phase 5).
+    var subAutoUpdateHours: Int
+        get() = sp.getInt("subAutoHours", 0)
+        set(v) = sp.edit().putInt("subAutoHours", v).apply()
+    var subRespectServerInterval: Boolean
+        get() = sp.getBoolean("subRespectInterval", true)
+        set(v) = sp.edit().putBoolean("subRespectInterval", v).apply()
+    var subUpdateWifiOnly: Boolean
+        get() = sp.getBoolean("subUpdateWifiOnly", false)
+        set(v) = sp.edit().putBoolean("subUpdateWifiOnly", v).apply()
+    var subUpdateVpnOnly: Boolean
+        get() = sp.getBoolean("subUpdateVpnOnly", false)
+        set(v) = sp.edit().putBoolean("subUpdateVpnOnly", v).apply()
+
+    // WebDAV (Phase 5).
+    var webdavUrl: String
+        get() = sp.getString("webdavUrl", "") ?: ""
+        set(v) = sp.edit().putString("webdavUrl", v).apply()
+    var webdavUser: String
+        get() = sp.getString("webdavUser", "") ?: ""
+        set(v) = sp.edit().putString("webdavUser", v).apply()
+    var webdavPass: String
+        get() = sp.getString("webdavPass", "") ?: ""
+        set(v) = sp.edit().putString("webdavPass", v).apply()
+    var webdavPath: String
+        get() = sp.getString("webdavPath", "ZenNitro") ?: "ZenNitro"
+        set(v) = sp.edit().putString("webdavPath", v).apply()
+    var webdavViaTunnel: Boolean
+        get() = sp.getBoolean("webdavViaTunnel", true)
+        set(v) = sp.edit().putBoolean("webdavViaTunnel", v).apply()
+
+    // Split tunneling mode: "exclude" | "include" (Phase 7).
+    var splitMode: String
+        get() = sp.getString("splitMode", "exclude") ?: "exclude"
+        set(v) = sp.edit().putString("splitMode", if (v == "include") "include" else "exclude").apply()
+
+    // Автозапуск VPN после загрузки устройства (по умолчанию выкл, Phase 7).
+    var startOnBoot: Boolean
+        get() = sp.getBoolean("startOnBoot", false)
+        set(v) = sp.edit().putBoolean("startOnBoot", v).apply()
 
     fun subscriptions(): List<Subscription> {
         val raw = sp.getString("subs", null) ?: return defaultSubs()

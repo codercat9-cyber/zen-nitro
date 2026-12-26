@@ -135,9 +135,10 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui-tooling-preview")
 
-    // HTTP для подписок + JSON.
+    // HTTP для подписок + JSON + оффлайн QR (без Google Play Services).
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("com.google.zxing:core:3.5.3")
 
     // Проверка конфигов sing-box без телефона (см. src/test, tools/check-configs.sh).
     // org.json настоящий: в android.jar для JVM-тестов он из заглушек.

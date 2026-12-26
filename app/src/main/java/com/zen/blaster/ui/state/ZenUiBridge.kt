@@ -88,6 +88,12 @@ interface ZenUiBridge {
     val showJournal: MutableState<Boolean>
     val showLeaks: MutableState<Boolean>
     val showBattery: MutableState<Boolean>
+    val showTraffic: MutableState<Boolean>
+    val showChainsDlg: MutableState<Boolean>
+    val showNodeEditor: MutableState<Boolean>
+    val editNode: MutableState<Node?>
+    val showAwgEditor: MutableState<Boolean>
+    val editAwg: MutableState<AwgProfile?>
     val markNote: MutableState<String>
 
     val logTab: MutableState<String>
@@ -125,6 +131,7 @@ interface ZenUiBridge {
     fun copyValue(label: String, value: String)
     fun clipboardText(): String?
     fun importAwg(text: String): Boolean
+    fun saveManualNode(n: Node)
     fun sendTransfer()
     fun checkUpdate(force: Boolean)
     fun downloadUpdate()

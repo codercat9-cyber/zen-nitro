@@ -68,13 +68,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zen.blaster.ui.dialogs.AppPickerSheet
+import com.zen.blaster.ui.dialogs.AwgEditorDialog
 import com.zen.blaster.ui.dialogs.BatteryDialog
+import com.zen.blaster.ui.dialogs.ChainAndSelectorDialog
 import com.zen.blaster.ui.dialogs.JournalDialog
 import com.zen.blaster.ui.dialogs.LabelDialog
 import com.zen.blaster.ui.dialogs.LeaksDialog
 import com.zen.blaster.ui.dialogs.ModesDialog
+import com.zen.blaster.ui.dialogs.NodeEditorDialog
 import com.zen.blaster.ui.dialogs.ServerPickerSheet
 import com.zen.blaster.ui.dialogs.TitleDialog
+import com.zen.blaster.ui.dialogs.TrafficDialog
 import com.zen.blaster.ui.screens.HomeTab
 import com.zen.blaster.ui.screens.LogsTab
 import com.zen.blaster.ui.screens.SettingsTab
@@ -271,6 +275,44 @@ fun ZenAppShell(
     }
     if (bridge.showBattery.value) {
         BatteryDialog(bridge = bridge)
+    }
+    if (bridge.showTraffic.value) {
+        TrafficDialog(onDismiss = { bridge.showTraffic.value = false })
+    }
+    if (bridge.showChainsDlg.value) {
+        ChainAndSelectorDialog(bridge = bridge, onDismiss = { bridge.showChainsDlg.value = false })
+    }
+    if (bridge.showNodeEditor.value) {
+        NodeEditorDialog(
+            initial = bridge.editNode.value,
+            onSave = { n ->
+                bridge.saveManualNode(n)
+                bridge.showNodeEditor.value = false
+                bridge.editNode.value = null
+            },
+            onShare = { uri -> bridge.copyValue("Ссылка", uri) },
+            onDismiss = {
+                bridge.showNodeEditor.value = false
+                bridge.editNode.value = null
+            },
+        )
+    }
+    if (bridge.showAwgEditor.value) {
+        AwgEditorDialog(
+            initial = bridge.editAwg.value,
+            onSave = { p ->
+                bridge.prefs.addAwgProfile(p)
+                bridge.awgProfiles.clear()
+                bridge.awgProfiles.addAll(bridge.prefs.awgProfiles())
+                bridge.showAwgEditor.value = false
+                bridge.editAwg.value = null
+                bridge.toast("Профиль AmneziaWG сохранён")
+            },
+            onDismiss = {
+                bridge.showAwgEditor.value = false
+                bridge.editAwg.value = null
+            },
+        )
     }
 }
 

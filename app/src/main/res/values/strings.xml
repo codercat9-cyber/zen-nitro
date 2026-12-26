@@ -1,3 +1,12 @@
 <resources>
     <string name="app_name">ZEN NITRO</string>
+    <string name="nav_home">Главная</string>
+    <string name="nav_settings">Настройки</string>
+    <string name="nav_logs">Журнал</string>
+    <string name="split_exclude">Исключить</string>
+    <string name="split_include">Только эти</string>
+    <string name="boot_autostart">Запускать туннель после перезагрузки устройства</string>
+    <string name="sub_auto_update">Автообновление подписок</string>
+    <string name="shortcut_toggle">Переключить VPN</string>
+    <string name="shortcut_disconnect">Отключить VPN</string>
 </resources>

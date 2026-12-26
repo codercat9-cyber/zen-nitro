@@ -32,6 +32,9 @@ object Transfer {
         .put("routeBlock", p.routeBlock).put("routeProxy", p.routeProxy).put("routeDirect", p.routeDirect)
         .put("geoRouting", p.geoRouting).put("killSwitch", p.killSwitch)
         .put("antiMl", p.antiMl).put("adBlock", p.adBlock).put("themeId", p.themeId)
+        .put("chains", p.chainsJson).put("autoSelectors", p.autoSelectorsJson)
+        .put("routeRules", p.routeRulesJson).put("manualNodes", p.manualNodesJson)
+        .put("splitMode", p.splitMode).put("startOnBoot", p.startOnBoot)
         .toString()
 
     // Автоматическое зеркало подписок и профилей во внутренней закрытой папке
@@ -106,6 +109,12 @@ object Transfer {
         if (o.has("antiMl")) p.antiMl = o.optBoolean("antiMl")
         if (o.has("adBlock")) p.adBlock = o.optBoolean("adBlock")
         o.optString("themeId").takeIf { it.isNotEmpty() }?.let { p.themeId = it }
+        str("chains", { p.chainsJson = it }, p.chainsJson.takeUnless { it == "[]" }.orEmpty())
+        str("autoSelectors", { p.autoSelectorsJson = it }, p.autoSelectorsJson.takeUnless { it == "[]" }.orEmpty())
+        str("routeRules", { p.routeRulesJson = it }, p.routeRulesJson)
+        str("manualNodes", { p.manualNodesJson = it }, p.manualNodesJson.takeUnless { it == "[]" }.orEmpty())
+        if (o.has("splitMode")) p.splitMode = o.optString("splitMode")
+        if (o.has("startOnBoot")) p.startOnBoot = o.optBoolean("startOnBoot")
         autoBackup(ctx, p)
         Blackbox.note("📦 перенос из второй версии Zen: подписок +$subs, профилей Amnezia +$awg")
         return subs to awg

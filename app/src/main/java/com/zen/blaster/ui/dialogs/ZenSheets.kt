@@ -41,6 +41,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -545,6 +548,13 @@ private fun ColumnScope.AwgPickerBody(bridge: ZenUiBridge) {
                 )
                 TextButton(
                     onClick = {
+                        bridge.showPicker.value = false
+                        bridge.editAwg.value = p
+                        bridge.showAwgEditor.value = true
+                    },
+                ) { Text("Изм.") }
+                TextButton(
+                    onClick = {
                         val keep = bridge.awgProfiles.getOrNull(bridge.selectedAwg.intValue)?.name
                         bridge.prefs.removeAwgProfile(i)
                         bridge.awgProfiles.clear()
@@ -569,6 +579,7 @@ fun AppPickerSheet(bridge: ZenUiBridge) {
     val cs = MaterialTheme.colorScheme
     val sem = LocalZenSemanticColors.current
     var query by remember { mutableStateOf("") }
+    var splitMode by remember { mutableStateOf(bridge.prefs.splitMode) }
     var chosen by remember { mutableStateOf(bridge.prefs.splitApps()) }
     var all by remember { mutableStateOf<List<RuApps.Entry>?>(null) }
 
@@ -595,15 +606,33 @@ fun AppPickerSheet(bridge: ZenUiBridge) {
                 .navigationBarsPadding(),
         ) {
             Text(
-                text = "Мимо туннеля",
+                text = if (splitMode == "include") "Только через туннель" else "Мимо туннеля",
                 style = MaterialTheme.typography.headlineSmall,
                 color = cs.onSurface,
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
                     .semantics { heading() },
             )
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+            ) {
+                SegmentedButton(
+                    selected = splitMode != "include",
+                    onClick = { splitMode = "exclude"; bridge.prefs.splitMode = "exclude" },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Исключить") }
+                SegmentedButton(
+                    selected = splitMode == "include",
+                    onClick = { splitMode = "include"; bridge.prefs.splitMode = "include" },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Только эти") }
+            }
             Text(
-                text = "Эти приложения не заходят в туннель вовсе: видят настоящий адрес. Отмечено: ${chosen.size}",
+                text = if (splitMode == "include") {
+                    "Через туннель пойдут только отмеченные приложения. Отмечено: ${chosen.size}"
+                } else {
+                    "Эти приложения не заходят в туннель вовсе: видят настоящий адрес. Отмечено: ${chosen.size}"
+                },
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 color = cs.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),

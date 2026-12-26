@@ -119,7 +119,8 @@ object NodeConfig {
             prefs.proxyMode, front,
             hyDown = hyDown, hyUp = hyUp,
             slowLink = NetInfo.slowMobile(ctx),
-            bypassApps = if (prefs.geoRouting) prefs.splitApps() else emptySet(),
+            bypassApps = if (prefs.splitMode != "include" && prefs.geoRouting) prefs.splitApps() else emptySet(),
+            includeApps = if (prefs.splitMode == "include") prefs.splitApps() else emptySet(),
             lanProxy = prefs.lanProxy, lanUser = prefs.lanUser,
             lanPass = if (prefs.lanProxy) prefs.ensureLanPass() else prefs.lanPass,   // раздача — только с паролем
             localProxy = prefs.tunnelMode == "tun_proxy", localUser = prefs.localUser,

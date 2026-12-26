@@ -203,6 +203,42 @@ fun SettingsTab(
         card(Icons.Outlined.Hub, "Выбор сервера", "ноды по подпискам, нажми — выбрать") {
             ServersInlineSection(bridge)
         }
+        card(Icons.Outlined.AddLink, "Редактор ноды и QR", "создать/править ноду, JSON, импорт QR из галереи") {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { bridge.editNode.value = null; bridge.showNodeEditor.value = true },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("Новая нода / QR") }
+                OutlinedButton(
+                    onClick = {
+                        bridge.editNode.value = bridge.nodes.getOrNull(bridge.selected.intValue)
+                        bridge.showNodeEditor.value = true
+                    },
+                    enabled = bridge.nodes.isNotEmpty(),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("Править") }
+            }
+        }
+        card(Icons.AutoMirrored.Outlined.AltRoute, "Цепочки и AutoSelector", "мультихоп A → B и свой urltest") {
+            FilledTonalButton(
+                onClick = { bridge.showChainsDlg.value = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = "Открыть (${bridge.prefs.chains().size} цепочек · ${bridge.prefs.autoSelectors().size} авто)",
+                    style = MaterialTheme.typography.labelLarge.tabular(),
+                )
+            }
+        }
+        card(Icons.Outlined.Speed, "История трафика", "24ч / 7д / 30д / 90д · Proxy vs Direct") {
+            FilledTonalButton(
+                onClick = { bridge.showTraffic.value = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Открыть график трафика") }
+        }
+        card(Icons.Outlined.CloudSync, "Бэкап и WebDAV", "файл AES-256-GCM и облачная синхронизация") {
+            com.zen.blaster.ui.dialogs.BackupAndWebDavSection(bridge)
+        }
 
         card(Icons.Outlined.CloudSync, "Подписки и конфиги", "добавить, обновить, убрать") {
             SubscriptionsSection(bridge, onShowSnack)
@@ -259,10 +295,10 @@ fun SettingsTab(
             }
             Text(
                 text = "Оператор ловит не VPN, а сам ФАКТ туннеля — и душит абонента. Броня прячет признаки:\n" +
-                    "• TLS-отпечаток меняется каждую сессию (ломает JA3/JA4-профиль)\n" +
-                    "• padding ломает анализ размеров и равномерности пакетов\n" +
-                    "• xudp прячет UDP-паттерн, IPv6 выключен (утечка выдаёт туннель)\n" +
-                    "• фрагментация ClientHello — включите DPI-щит, её делает он",
+                    "• постоянный TLS-отпечаток устройства (по умолчанию edge — без постквантового ключа)\n" +
+                    "• случайный ритм keepalive и xudp прячут паттерны туннеля\n" +
+                    "• при выключенном IPv6 (по умолчанию) IPv6-запросы режутся сразу внутри туннеля\n" +
+                    "• фрагментация ClientHello — через Xray или DPI-щит",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -486,6 +522,23 @@ private fun EngineSection(bridge: ZenUiBridge) {
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) { Text("Из буфера") }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = { bridge.editAwg.value = null; bridge.showAwgEditor.value = true },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Создать AWG") }
+            OutlinedButton(
+                onClick = {
+                    bridge.editAwg.value = bridge.awgProfiles.getOrNull(bridge.selectedAwg.intValue)
+                    bridge.showAwgEditor.value = true
+                },
+                enabled = bridge.awgProfiles.isNotEmpty(),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Править AWG") }
+        }
         val p = bridge.awgProfiles.getOrNull(bridge.selectedAwg.intValue)
         if (p != null) {
             Spacer(Modifier.height(10.dp))
@@ -687,11 +740,35 @@ private fun SubscriptionsSection(
         ) { Text("Из буфера") }
     }
     Text(
-        text = "Поддерживаются подписки (http/https) и прямые конфиги. Можно вставить несколько строк.",
+        text = "Поддерживаются подписки (http/https) и прямые конфиги (vless, vmess, hy2, trojan, ss, tuic, anytls, shadowtls, socks5, ssh). Можно вставить несколько строк.",
         style = MaterialTheme.typography.bodySmall,
         color = cs.onSurfaceVariant,
         modifier = Modifier.padding(top = 6.dp),
     )
+    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+    val appCtx = LocalContext.current.applicationContext
+    var autoHours by remember(pt) { mutableIntStateOf(bridge.prefs.subAutoUpdateHours) }
+    var respectSrv by remember(pt) { mutableStateOf(bridge.prefs.subRespectServerInterval) }
+    var wifiOnly by remember(pt) { mutableStateOf(bridge.prefs.subUpdateWifiOnly) }
+    ZenChoiceRow(
+        "Автообновление подписок",
+        listOf("0" to "Выкл", "6" to "6 ч", "12" to "12 ч", "24" to "24 ч"),
+        autoHours.toString(),
+    ) {
+        autoHours = it.toInt()
+        bridge.prefs.subAutoUpdateHours = autoHours
+        com.zen.blaster.vpn.SubUpdateJob.schedule(appCtx, bridge.prefs)
+    }
+    ZenToggleRow("Уважать интервал сервера (profile-update-interval)", respectSrv) {
+        respectSrv = it
+        bridge.prefs.subRespectServerInterval = it
+        com.zen.blaster.vpn.SubUpdateJob.schedule(appCtx, bridge.prefs)
+    }
+    ZenToggleRow("Автообновление только по Wi-Fi", wifiOnly) {
+        wifiOnly = it
+        bridge.prefs.subUpdateWifiOnly = it
+        com.zen.blaster.vpn.SubUpdateJob.schedule(appCtx, bridge.prefs)
+    }
 }
 
 @Composable
@@ -1270,6 +1347,31 @@ private fun SecurityRoutingSection(bridge: ZenUiBridge) {
         }
     }
 
+    val scope = rememberCoroutineScope()
+    var stunText by remember { mutableStateOf("") }
+    var stunBusy by remember { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = {
+            if (stunBusy) return@OutlinedButton
+            stunBusy = true
+            stunText = "Проверяю STUN…"
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { com.zen.blaster.core.StunProbe.probe() }
+                stunText = if (res != null) "STUN: ${res.ip}:${res.port} (${res.rttMs} мс)" else "STUN: нет ответа"
+                stunBusy = false
+            }
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 48.dp),
+    ) { Text(if (stunBusy) "STUN: проверка…" else "Проверить STUN / NAT") }
+    if (stunText.isNotEmpty()) {
+        Text(
+            text = stunText,
+            style = MaterialTheme.typography.bodySmall.tabular(),
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+
     ZenToggleRow("РУ-сайты и приложения мимо туннеля", bridge.splitRu.value) {
         bridge.toggleSplitRu(it)
     }
@@ -1316,6 +1418,9 @@ private fun KillSwitchSection(bridge: ZenUiBridge) {
     ZenToggleRow("Держать телефон бодрствующим, пока работает туннель (Xiaomi/HyperOS)", bridge.prefs.holdAwake) {
         bridge.prefs.holdAwake = it
     }
+    ZenToggleRow("Запускать туннель после перезагрузки устройства", bridge.prefs.startOnBoot) {
+        bridge.prefs.startOnBoot = it
+    }
 }
 
 @Composable
@@ -1357,6 +1462,36 @@ private fun RoutingSection(bridge: ZenUiBridge) {
     ListBox("Блокировать", "doubleclick.net\nads.example.com", bridge.prefs.routeBlock) { bridge.prefs.routeBlock = it }
     ListBox("Только через туннель", "chatgpt.com\nclaude.ai\ngemini.google.com", bridge.prefs.routeProxy) { bridge.prefs.routeProxy = it }
     ListBox("Напрямую (мимо туннеля)", "sberbank.ru\n192.168.0.0/16", bridge.prefs.routeDirect) { bridge.prefs.routeDirect = it }
+
+    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+    var testInput by remember { mutableStateOf("") }
+    var testVerdict by remember { mutableStateOf("") }
+    OutlinedTextField(
+        value = testInput,
+        onValueChange = { testInput = it },
+        label = { Text("Тестер правил (домен или IP)") },
+        placeholder = { Text("example.com") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    FilledTonalButton(
+        onClick = {
+            val q = testInput.trim()
+            if (q.isEmpty()) return@FilledTonalButton
+            val rules = com.zen.blaster.core.RouteRules.loadOrMigrate(bridge.prefs)
+            val v = com.zen.blaster.core.RuleTester.evaluate(com.zen.blaster.core.RuleTester.Query(q), rules)
+            testVerdict = "${v.reason} → outbound: ${v.outbound}, DNS: ${v.dnsServer}"
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 48.dp),
+    ) { Text("Проверить правило") }
+    if (testVerdict.isNotEmpty()) {
+        Text(
+            text = testVerdict,
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
 }
 
 @Composable

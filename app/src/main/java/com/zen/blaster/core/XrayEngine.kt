@@ -151,7 +151,8 @@ object XrayEngine {
     private val BOTH = setOf("tcp", "ws", "grpc", "http", "h2", "httpupgrade")
 
     fun bothPossible(n: Node): Boolean =
-        (n.type == "VLESS" && n.transport.lowercase().ifEmpty { "tcp" } in BOTH) || hy2ViaXray(n)
+        (n.echConfig.isEmpty() && n.echQueryServer.isEmpty()) &&
+            ((n.type == "VLESS" && n.transport.lowercase().ifEmpty { "tcp" } in BOTH) || hy2ViaXray(n))
 
     // HYSTERIA2 — ТОЖЕ ОБОИМИ ЯДРАМИ. Было «второго ядра для этой ноды нет»
     // (журналы Bypass-hy2-AT/LV, FastLane), а Xray 26 умеет Hysteria2 и

@@ -155,6 +155,12 @@ class MainActivity : ComponentActivity() {
     private val showJournal = mutableStateOf(false)
     private val showLeaks = mutableStateOf(false)
     private val showBattery = mutableStateOf(false)
+    private val showTraffic = mutableStateOf(false)
+    private val showChainsDlg = mutableStateOf(false)
+    private val showNodeEditor = mutableStateOf(false)
+    private val editNode = mutableStateOf<Node?>(null)
+    private val showAwgEditor = mutableStateOf(false)
+    private val editAwg = mutableStateOf<com.zen.blaster.model.AwgProfile?>(null)
 
     // Как часто перемерять пинг всего списка сам по себе.
     private val PING_EVERY = 30 * 60_000L
@@ -687,7 +693,31 @@ class MainActivity : ComponentActivity() {
         update.value = com.zen.blaster.core.Updater.cached(this)
         checkUpdate(force = false)
         // Конфиг Amnezia могли открыть «поделиться» из файлового менеджера.
-        intent?.let { handleImportIntent(it) }
+        installShortcuts()
+        when (intent?.action) {
+            "com.zen.blaster.SHORTCUT_TOGGLE" -> toggle()
+            "com.zen.blaster.SHORTCUT_DISCONNECT" -> stopTunnel()
+            else -> intent?.let { handleImportIntent(it) }
+        }
+    }
+
+    private fun installShortcuts() {
+        if (android.os.Build.VERSION.SDK_INT < 25) return
+        runCatching {
+            val sm = getSystemService(android.content.pm.ShortcutManager::class.java) ?: return
+            val icon = android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_tile)
+            val toggle = android.content.pm.ShortcutInfo.Builder(this, "toggle_vpn")
+                .setShortLabel(getString(R.string.shortcut_toggle))
+                .setIcon(icon)
+                .setIntent(Intent(this, MainActivity::class.java).setAction("com.zen.blaster.SHORTCUT_TOGGLE"))
+                .build()
+            val stop = android.content.pm.ShortcutInfo.Builder(this, "disconnect_vpn")
+                .setShortLabel(getString(R.string.shortcut_disconnect))
+                .setIcon(icon)
+                .setIntent(Intent(this, MainActivity::class.java).setAction("com.zen.blaster.SHORTCUT_DISCONNECT"))
+                .build()
+            sm.dynamicShortcuts = listOf(toggle, stop)
+        }
     }
 
     // ------------------------------------------------------------ обновления
@@ -816,8 +846,12 @@ class MainActivity : ComponentActivity() {
         android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
 
 
-    override fun onNewIntent(i: Intent) {
+        override fun onNewIntent(i: Intent) {
         super.onNewIntent(i)
+        when (i.action) {
+            "com.zen.blaster.SHORTCUT_TOGGLE" -> { toggle(); return }
+            "com.zen.blaster.SHORTCUT_DISCONNECT" -> { stopTunnel(); return }
+        }
         // Перенос из второй версии Zen: перечитать подписки и профили Amnezia.
         if (i.getBooleanExtra(TransferActivity.RELOAD, false)) {
             awgProfiles.clear(); awgProfiles.addAll(prefs.awgProfiles())
@@ -2887,6 +2921,12 @@ class MainActivity : ComponentActivity() {
         override val showJournal get() = this@MainActivity.showJournal
         override val showLeaks get() = this@MainActivity.showLeaks
         override val showBattery get() = this@MainActivity.showBattery
+        override val showTraffic get() = this@MainActivity.showTraffic
+        override val showChainsDlg get() = this@MainActivity.showChainsDlg
+        override val showNodeEditor get() = this@MainActivity.showNodeEditor
+        override val editNode get() = this@MainActivity.editNode
+        override val showAwgEditor get() = this@MainActivity.showAwgEditor
+        override val editAwg get() = this@MainActivity.editAwg
         override val markNote get() = this@MainActivity.markNote
 
         override val logTab get() = this@MainActivity.logTab
@@ -2931,6 +2971,27 @@ class MainActivity : ComponentActivity() {
             return cb.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()
         }
         override fun importAwg(text: String) = this@MainActivity.importAwg(text)
+        override fun saveManualNode(n: Node) {
+            val saved = runCatching {
+                val arr = org.json.JSONArray(prefs.manualNodesJson)
+                val out = org.json.JSONArray()
+                val k = traitKey(n)
+                var replaced = false
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val old = Node.fromJson(o)
+                    if (traitKey(old) == k && old.name == n.name) {
+                        out.put(n.toJson()); replaced = true
+                    } else out.put(o)
+                }
+                if (!replaced) out.put(n.toJson())
+                prefs.manualNodesJson = out.toString()
+            }
+            val idx = nodes.indexOfFirst { traitKey(it) == traitKey(n) && it.name == n.name }
+            if (idx >= 0) nodes[idx] = n else nodes.add(0, n)
+            prefs.cacheNodes(nodes.toList())
+            if (saved.isSuccess) toast("Нода сохранена: ${n.name}") else log("⚠️ Ошибка сохранения ноды")
+        }
         override fun sendTransfer() = this@MainActivity.sendTransfer()
         override fun checkUpdate(force: Boolean) = this@MainActivity.checkUpdate(force)
         override fun downloadUpdate() = this@MainActivity.downloadUpdate()

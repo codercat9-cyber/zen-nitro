@@ -132,7 +132,10 @@ object XrayConfigParser {
     // сам уходит с того, что завис. Мы из такого конфига берём один выход —
     // и запасных нет. Пока это так, журнал должен прямо говорить, что в
     // подписке была группа и сколько в ней серверов.
+    // Типы выходов, которые считаем прокси-группой (для журнала groups()).
     private val PROXY = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2", "tuic", "wireguard")
+    // Поддерживаемые nodeFrom() для импорта отдельной ноды.
+    private val PARSED_PROXY = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "hysteria2")
 
     // Группа ли это: два и больше настоящих выхода или балансировщик.
     fun isGroup(cfg: JSONObject): Boolean {

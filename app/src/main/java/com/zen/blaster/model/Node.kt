@@ -42,6 +42,22 @@ data class Node(
     // с неверным числом сервер молча рвёт соединение.
     val alterId: Int = 0,
     val insecure: Boolean = false,
+    // ECH (Encrypted Client Hello) для TLS-выходов sing-box.
+    val echConfig: String = "",
+    val echQueryServer: String = "",
+    // Учётные данные и расширения для SOCKS / HTTP / SSH / Snell / Naïve / ShadowTLS / WireGuard.
+    val username: String = "",
+    val sshPrivateKey: String = "",
+    val sshPassphrase: String = "",
+    val version: Int = 0,                 // SOCKS 4/5, Snell 1-6, ShadowTLS 1-3
+    val shadowTlsVersion: Int = 0,
+    val shadowTlsHost: String = "",
+    val shadowTlsPassword: String = "",
+    val wgPrivateKey: String = "",
+    val wgPeerPublicKey: String = "",
+    val wgPsk: String = "",
+    val wgAddresses: String = "",
+    val wgMtu: Int = 0,
     // Готовый конфиг Xray провайдера ЦЕЛИКОМ — когда «нода» на деле группа:
     // несколько серверов и балансировщик («АВТО ВЫБОР» Пантеры — 13 серверов,
     // «AUTO | Умный выбор» Sirius — 17). Такой конфиг Xray запускает как есть
@@ -129,6 +145,13 @@ data class Node(
             "" -> "Hysteria2"
             else -> "Hy2-Salamander"
         }
+        "AnyTLS" -> if (pbk.isNotEmpty()) "AnyReality" else if (echConfig.isNotEmpty() || echQueryServer.isNotEmpty()) "AnyTLS-ECH" else "AnyTLS"
+        "Shadowsocks" -> if (shadowTlsVersion in 1..3) "SS+ShadowTLSv$shadowTlsVersion" else "Shadowsocks"
+        "ShadowTLS" -> if (version in 1..3) "ShadowTLSv$version" else "ShadowTLS"
+        "SOCKS" -> if (version == 4) "SOCKS4" else "SOCKS5"
+        "HTTP" -> if (security == "tls") "HTTPS" else "HTTP"
+        "Snell" -> if (version > 0) "Snell v$version" else "Snell"
+        "Hysteria" -> "Hysteria1"
         else -> type
     }
 
@@ -140,7 +163,10 @@ data class Node(
             "tcp", "ws", "grpc", "http", "h2", "httpupgrade",   // sing-box
             "xhttp", "splithttp", "kcp", "mkcp"                 // Xray
         )
-        else -> true
+        "Hysteria2", "Hysteria", "TUIC", "Trojan", "Shadowsocks",
+        "AnyTLS", "ShadowTLS", "SOCKS", "HTTP", "SSH",
+        "Snell", "Naive", "Tor", "WireGuard" -> true
+        else -> false
     }
 
     // Нода живёт поверх QUIC/UDP. Такие серверы сплошь и рядом НЕ слушают TCP
@@ -148,7 +174,8 @@ data class Node(
     // TCP-коннектом бессмысленно — они выглядят мёртвыми, работая при этом
     // отлично.
     fun quic(): Boolean =
-        type == "Hysteria2" || type == "TUIC" || alpn.split(",").any { it.trim() == "h3" }
+        type == "Hysteria2" || type == "Hysteria" || type == "TUIC" || type == "WireGuard" ||
+            alpn.split(",").any { it.trim() == "h3" }
 
     // Сохранение списка на диск: без кэша любая сетевая осечка обнуляла список
     // серверов, и приложение оставалось вообще без нод.
@@ -160,7 +187,14 @@ data class Node(
         .put("serviceName", serviceName).put("alpn", alpn).put("security", security)
         .put("fp", fp).put("obfs", obfs).put("obfsPw", obfsPw).put("cc", cc)
         .put("mode", mode).put("extra", extra).put("fm", fm).put("seed", seed).put("hopPorts", hopPorts)
-        .put("headerType", headerType).put("alterId", alterId).put("insecure", insecure).put("raw", raw)
+        .put("headerType", headerType).put("alterId", alterId).put("insecure", insecure)
+        .put("echConfig", echConfig).put("echQueryServer", echQueryServer)
+        .put("username", username).put("sshPrivateKey", sshPrivateKey).put("sshPassphrase", sshPassphrase)
+        .put("version", version)
+        .put("shadowTlsVersion", shadowTlsVersion).put("shadowTlsHost", shadowTlsHost).put("shadowTlsPassword", shadowTlsPassword)
+        .put("wgPrivateKey", wgPrivateKey).put("wgPeerPublicKey", wgPeerPublicKey)
+        .put("wgPsk", wgPsk).put("wgAddresses", wgAddresses).put("wgMtu", wgMtu)
+        .put("raw", raw)
         .put("sub", sub).put("wl", wl).put("ping", ping)
         .put("pingExact", pingExact).put("pingAt", pingAt).put("gone", gone).put("goneAt", goneAt)
         .put("silentTries", silentTries).put("lastOkAt", lastOkAt)
@@ -188,6 +222,13 @@ data class Node(
             extra = o.optString("extra"), fm = o.optString("fm"), seed = o.optString("seed"),
             hopPorts = o.optString("hopPorts"),
             headerType = o.optString("headerType"), alterId = o.optInt("alterId"), insecure = o.optBoolean("insecure"),
+            echConfig = o.optString("echConfig"), echQueryServer = o.optString("echQueryServer"),
+            username = o.optString("username"), sshPrivateKey = o.optString("sshPrivateKey"),
+            sshPassphrase = o.optString("sshPassphrase"), version = o.optInt("version"),
+            shadowTlsVersion = o.optInt("shadowTlsVersion"), shadowTlsHost = o.optString("shadowTlsHost"),
+            shadowTlsPassword = o.optString("shadowTlsPassword"),
+            wgPrivateKey = o.optString("wgPrivateKey"), wgPeerPublicKey = o.optString("wgPeerPublicKey"),
+            wgPsk = o.optString("wgPsk"), wgAddresses = o.optString("wgAddresses"), wgMtu = o.optInt("wgMtu"),
             raw = o.optString("raw"),
             sub = o.optString("sub"), wl = o.optBoolean("wl"), ping = o.optInt("ping", -1),
             pingExact = o.optBoolean("pingExact", true),

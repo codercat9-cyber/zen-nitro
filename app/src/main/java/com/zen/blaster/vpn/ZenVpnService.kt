@@ -1264,6 +1264,26 @@ class ZenVpnService : VpnService(), PlatformInterface {
         // (/traffic в sing-box 1.11 — websocket, обычным чтением не берётся.)
         Thread({
             var prevUp = -1L; var prevDown = -1L; var prevT = 0L
+            var prevProxyRx = -1L; var prevProxyTx = -1L
+            var accProxyRx = 0L; var accProxyTx = 0L; var accDirectRx = 0L; var accDirectTx = 0L
+            var lastFlushMs = System.currentTimeMillis()
+            val store = runCatching { com.zen.blaster.core.TrafficStore(applicationContext) }.getOrNull()
+            fun flushTraffic(force: Boolean) {
+                val nowMs = System.currentTimeMillis()
+                if (!force && nowMs - lastFlushMs < 60_000L) return
+                lastFlushMs = nowMs
+                val prof = Stats.server.value.ifEmpty {
+                    com.zen.blaster.core.Prefs(applicationContext).lastServerName.ifEmpty { "default" }
+                }
+                val sec = nowMs / 1000L
+                runCatching {
+                    store?.addDelta(sec, "proxy", prof, accProxyRx, accProxyTx)
+                    store?.addDelta(sec, "direct", prof, accDirectRx, accDirectTx)
+                    if (force) store?.pruneOld(sec)
+                }
+                accProxyRx = 0L; accProxyTx = 0L; accDirectRx = 0L; accDirectTx = 0L
+            }
+            try {
             while (statsRunning && statsGen.get() == sg) {
                 try {
                     val req = com.zen.blaster.core.ClashApi.req("/connections").build()
@@ -1271,36 +1291,35 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     val o = org.json.JSONObject(body)
                     val u = o.optLong("uploadTotal"); val d = o.optLong("downloadTotal")
                     val now = System.currentTimeMillis()
+                    val pRx = proxyRx(o, proxyTag)
+                    val pTx = proxyTx(o, proxyTag)
                     if (prevUp >= 0 && now > prevT) {
                         val dt = (now - prevT) / 1000.0
-                        Stats.up.value = (((u - prevUp).coerceAtLeast(0)) / dt).toLong()
-                        Stats.down.value = (((d - prevDown).coerceAtLeast(0)) / dt).toLong()
+                        val dUp = (u - prevUp).coerceAtLeast(0L)
+                        val dDown = (d - prevDown).coerceAtLeast(0L)
+                        Stats.up.value = (dUp / dt).toLong()
+                        Stats.down.value = (dDown / dt).toLong()
+                        if (pRx != null && prevProxyRx >= 0L) {
+                            val prd = (pRx - prevProxyRx).coerceAtLeast(0L)
+                            accProxyRx += prd
+                            accDirectRx += (dDown - prd).coerceAtLeast(0L)
+                        }
+                        if (pTx != null && prevProxyTx >= 0L) {
+                            val ptd = (pTx - prevProxyTx).coerceAtLeast(0L)
+                            accProxyTx += ptd
+                            accDirectTx += (dUp - ptd).coerceAtLeast(0L)
+                        }
+                        flushTraffic(false)
                         updateNotif(null)
                     }
-                    // ---- БАЙТЫ, ПРИШЕДШИЕ ИМЕННО ЧЕРЕЗ ПРОКСИ ----
-                    //
-                    // Самое надёжное доказательство, что канал жив: через него
-                    // прямо сейчас идут чужие байты — человек листает ленту,
-                    // играет музыка, качается обновление.
-                    //
-                    // Но общие uploadTotal/downloadTotal для этого не годятся.
-                    // При включённом обходе РУ в них валится и всё, что ушло
-                    // напрямую, мимо туннеля: банк, Госуслуги, любое российское
-                    // приложение в фоне. Туннель мог бы лежать, а счётчик рос
-                    // бы вечно — и сторож не заметил бы отвала никогда.
-                    // Поэтому считаем ровно те соединения, чья цепочка идёт
-                    // через прокси.
-                    //
-                    // И считаем ПРИЁМ, а не отдачу: отдача растёт и в мёртвый
-                    // сокет — ядро успевает сложить данные в буфер и слать
-                    // повторы раньше, чем узнает об обрыве. Обратный путь
-                    // доказывают только принятые байты.
-                    proxyRx(o, proxyTag)?.let { rx ->
-                        if (rx > trafficTotal) {
-                            trafficTotal = rx
+                    if (pRx != null) {
+                        prevProxyRx = pRx
+                        if (pRx > trafficTotal) {
+                            trafficTotal = pRx
                             trafficAt = android.os.SystemClock.elapsedRealtime()
                         }
                     }
+                    if (pTx != null) prevProxyTx = pTx
                     watchOneWay(o, proxyTag)
                     prevUp = u; prevDown = d; prevT = now
                 } catch (t: Throwable) {
@@ -1320,6 +1339,10 @@ class ZenVpnService : VpnService(), PlatformInterface {
                     return@Thread
                 }
                 Thread.sleep(1000)
+            }
+            } finally {
+                flushTraffic(true)
+                runCatching { store?.close() }
             }
         }, "zen-traffic").apply { isDaemon = true }.start()
 
@@ -1683,6 +1706,20 @@ class ZenVpnService : VpnService(), PlatformInterface {
             for (j in 0 until chains.length())
                 if (chains.optString(j) == tag) { mine = true; break }
             if (mine) sum += c.optLong("download")
+        }
+        sum
+    } catch (_: Throwable) { null }
+
+    private fun proxyTx(o: org.json.JSONObject, tag: String): Long? = try {
+        val arr = o.optJSONArray("connections") ?: return null
+        var sum = 0L
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val chains = c.optJSONArray("chains") ?: continue
+            var mine = false
+            for (j in 0 until chains.length())
+                if (chains.optString(j) == tag) { mine = true; break }
+            if (mine) sum += c.optLong("upload")
         }
         sum
     } catch (_: Throwable) { null }
@@ -3239,10 +3276,16 @@ class ZenVpnService : VpnService(), PlatformInterface {
             } catch (_: Exception) {}
         }
 
+        // Android VpnService.Builder запрещает сочетать addAllowedApplication и addDisallowedApplication.
         val inc = options.getIncludePackage()
-        while (inc.hasNext()) { try { b.addAllowedApplication(inc.next()) } catch (_: Exception) {} }
-        val exc = options.getExcludePackage()
-        while (exc.hasNext()) { try { b.addDisallowedApplication(exc.next()) } catch (_: Exception) {} }
+        var hasAllowed = false
+        while (inc.hasNext()) {
+            try { b.addAllowedApplication(inc.next()); hasAllowed = true } catch (_: Exception) {}
+        }
+        if (!hasAllowed) {
+            val exc = options.getExcludePackage()
+            while (exc.hasNext()) { try { b.addDisallowedApplication(exc.next()) } catch (_: Exception) {} }
+        }
 
         // НЕ ЛИМИТНЫЙ, ЕСЛИ СЕТЬ ПОД НИМ НЕ ЛИМИТНАЯ (подсмотрено у INCY).
         //

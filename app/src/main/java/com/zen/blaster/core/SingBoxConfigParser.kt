@@ -43,7 +43,7 @@ object SingBoxConfigParser {
 
     // Служебные выходы — не серверы.
     private val SERVICE = setOf(
-        "direct", "block", "dns", "selector", "urltest", "socks", "http"
+        "direct", "block", "dns", "selector", "urltest"
     )
 
     fun parse(body: String): List<Node> {
@@ -51,9 +51,14 @@ object SingBoxConfigParser {
         try {
             val root = JSONObject(body.trimStart())
             val outs = root.optJSONArray("outbounds") ?: return out
+            val byTag = mutableMapOf<String, JSONObject>()
             for (i in 0 until outs.length()) {
                 val o = outs.optJSONObject(i) ?: continue
-                nodeFrom(o)?.let { out.add(it) }
+                o.optString("tag").takeIf { it.isNotEmpty() }?.let { byTag[it] = o }
+            }
+            for (i in 0 until outs.length()) {
+                val o = outs.optJSONObject(i) ?: continue
+                nodeFrom(o, byTag)?.let { out.add(it) }
             }
         } catch (_: Throwable) {}
         return out
@@ -69,13 +74,27 @@ object SingBoxConfigParser {
         XrayConfigParser.bestDns(all)
     } catch (_: Throwable) { null }
 
-    private fun nodeFrom(o: JSONObject): Node? {
+    private fun readEch(tls: JSONObject?): Pair<String, String> {
+        val ech = tls?.optJSONObject("ech") ?: return "" to ""
+        if (!ech.optBoolean("enabled", true)) return "" to ""
+        val cfg = when (val raw = ech.opt("config")) {
+            is JSONArray -> (0 until raw.length()).joinToString("\n") { raw.optString(it) }
+            is String -> raw
+            else -> ""
+        }
+        return cfg to ech.optString("query_server_name")
+    }
+
+    private fun nodeFrom(o: JSONObject, byTag: Map<String, JSONObject>): Node? {
         val proto = o.optString("type").lowercase()
         if (proto.isEmpty() || proto in SERVICE) return null
         val addr = o.optString("server")
         val port = o.optInt("server_port", 0)
-        if (addr.isEmpty() || port == 0) return null
-        val name = o.optString("tag").ifEmpty { addr }
+        if (proto != "tor") {
+            if (addr.isEmpty() || port == 0) return null
+            if (proto in setOf("socks", "http") && addr in setOf("127.0.0.1", "localhost", "::1")) return null
+        }
+        val name = o.optString("tag").ifEmpty { addr.ifEmpty { proto } }
 
         // ---- TLS ----
         val tls = o.optJSONObject("tls")
@@ -89,6 +108,7 @@ object SingBoxConfigParser {
         val fp = tls?.optJSONObject("utls")?.optString("fingerprint").orEmpty()
         val insecure = tls?.optBoolean("insecure") == true
         val hasTls = tls?.optBoolean("enabled") == true
+        val (echCfg, echQ) = readEch(tls)
 
         // ---- транспорт ----
         val tr = o.optJSONObject("transport")
@@ -110,7 +130,8 @@ object SingBoxConfigParser {
                 uuid = o.optString("uuid"), flow = o.optString("flow"),
                 sni = sni, pbk = pbk, sid = sid, fp = fp, alpn = alpn,
                 transport = transport, path = path, host = host, serviceName = service,
-                security = if (hasTls) "tls" else "none", insecure = insecure)
+                security = if (hasTls) "tls" else "none", insecure = insecure,
+                echConfig = echCfg, echQueryServer = echQ)
 
             "vmess" -> Node("VMess", name, addr, port,
                 uuid = o.optString("uuid"),
@@ -118,12 +139,26 @@ object SingBoxConfigParser {
                 encryption = o.optString("security").ifEmpty { "auto" },
                 sni = sni, fp = fp, alpn = alpn,
                 transport = transport, path = path, host = host, serviceName = service,
-                security = if (hasTls) "tls" else "none", insecure = insecure)
+                security = if (hasTls) "tls" else "none", insecure = insecure,
+                echConfig = echCfg, echQueryServer = echQ)
 
             "trojan" -> Node("Trojan", name, addr, port,
                 password = o.optString("password"),
                 sni = sni, fp = fp, alpn = alpn,
                 transport = transport, path = path, host = host, serviceName = service,
+                security = "tls", insecure = insecure,
+                echConfig = echCfg, echQueryServer = echQ)
+
+            "anytls" -> Node("AnyTLS", name, addr, port,
+                password = o.optString("password"),
+                sni = sni, pbk = pbk, sid = sid, fp = fp, alpn = alpn,
+                security = "tls", insecure = insecure,
+                echConfig = echCfg, echQueryServer = echQ)
+
+            "shadowtls" -> Node("ShadowTLS", name, addr, port,
+                password = o.optString("password"),
+                sni = sni, fp = fp, alpn = alpn,
+                version = o.optInt("version", 3).coerceIn(1, 3),
                 security = "tls", insecure = insecure)
 
             "hysteria2" -> Node("Hysteria2", name, addr, port,
@@ -133,13 +168,72 @@ object SingBoxConfigParser {
                 obfsPw = o.optJSONObject("obfs")?.optString("password").orEmpty(),
                 hopPorts = hop, insecure = insecure)
 
+            "hysteria" -> Node("Hysteria", name, addr, port,
+                auth = o.optString("auth_str").ifEmpty { o.optString("auth") },
+                sni = sni, alpn = alpn,
+                obfsPw = o.optString("obfs"),
+                insecure = insecure)
+
             "tuic" -> Node("TUIC", name, addr, port,
                 uuid = o.optString("uuid"), password = o.optString("password"),
                 cc = o.optString("congestion_control").ifEmpty { "bbr" },
                 sni = sni, alpn = alpn, insecure = insecure)
 
-            "shadowsocks" -> Node("Shadowsocks", name, addr, port,
-                method = o.optString("method"), password = o.optString("password"))
+            "shadowsocks" -> {
+                val det = o.optString("detour").let { byTag[it] }
+                val isSt = det?.optString("type")?.lowercase() == "shadowtls"
+                val stTls = det?.optJSONObject("tls")
+                Node("Shadowsocks", name,
+                    addr = if (isSt) det.optString("server").ifEmpty { addr } else addr,
+                    port = if (isSt) det.optInt("server_port", port) else port,
+                    method = o.optString("method"), password = o.optString("password"),
+                    security = if (isSt) "tls" else "none",
+                    shadowTlsVersion = if (isSt) det.optInt("version", 3).coerceIn(1, 3) else 0,
+                    shadowTlsHost = if (isSt) stTls?.optString("server_name").orEmpty() else "",
+                    shadowTlsPassword = if (isSt) det.optString("password") else "")
+            }
+
+            "socks" -> Node("SOCKS", name, addr, port,
+                username = o.optString("username"), password = o.optString("password"),
+                version = o.optString("version", "5").filter { it.isDigit() }.toIntOrNull() ?: 5,
+                mode = if (o.optString("version") == "4a") "4a" else "",
+                security = "none")
+
+            "http" -> Node("HTTP", name, addr, port,
+                username = o.optString("username"), password = o.optString("password"),
+                path = o.optString("path"),
+                sni = sni, fp = fp, alpn = alpn,
+                security = if (hasTls) "tls" else "none", insecure = insecure,
+                echConfig = echCfg, echQueryServer = echQ)
+
+            "ssh" -> Node("SSH", name, addr, port,
+                username = o.optString("user"), password = o.optString("password"),
+                sshPrivateKey = o.optString("private_key"),
+                sshPassphrase = o.optString("private_key_passphrase"),
+                security = "none")
+
+            "snell" -> Node("Snell", name, addr, port,
+                password = o.optString("psk"),
+                version = o.optInt("version", 4).coerceIn(1, 6),
+                security = "none")
+
+            "naive" -> Node("Naive", name, addr, port,
+                username = o.optString("username"), password = o.optString("password"),
+                sni = sni, alpn = alpn, security = "tls", insecure = insecure,
+                echConfig = echCfg, echQueryServer = echQ)
+
+            "tor" -> Node("Tor", name, addr.ifEmpty { "tor" }, if (port == 0) 9050 else port,
+                path = o.optString("executable_path"), security = "none")
+
+            "wireguard" -> Node("WireGuard", name, addr, port,
+                wgPrivateKey = o.optString("private_key"),
+                wgPeerPublicKey = o.optString("peer_public_key"),
+                wgPsk = o.optString("pre_shared_key"),
+                wgAddresses = o.optJSONArray("local_address")?.let { a ->
+                    (0 until a.length()).joinToString(",") { a.optString(it) }
+                }.orEmpty(),
+                wgMtu = o.optInt("mtu", 0),
+                security = "none")
 
             else -> null
         }

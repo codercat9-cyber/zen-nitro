@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">ZEN NITRO</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_logs">Logs</string>
+    <string name="split_exclude">Exclude</string>
+    <string name="split_include">Include only</string>
+    <string name="boot_autostart">Start tunnel after device reboot</string>
+    <string name="sub_auto_update">Subscription auto-update</string>
+    <string name="shortcut_toggle">Toggle VPN</string>
+    <string name="shortcut_disconnect">Disconnect VPN</string>
+</resources>
