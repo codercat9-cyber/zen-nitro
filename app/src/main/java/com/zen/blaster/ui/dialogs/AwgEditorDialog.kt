@@ -3,28 +3,46 @@ package com.zen.blaster.ui.dialogs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.zen.blaster.core.AwgValidator
 import com.zen.blaster.model.AwgProfile
+import com.zen.blaster.ui.components.ZenTextField
+import com.zen.blaster.ui.theme.LocalZenSemanticColors
+import com.zen.blaster.ui.theme.ZenSheetShape
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AwgEditorDialog(
     initial: AwgProfile?,
@@ -32,9 +50,11 @@ fun AwgEditorDialog(
     onDismiss: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val sem = LocalZenSemanticColors.current
     val base = initial ?: AwgProfile(name = "AWG", privateKey = "", addresses = listOf("10.8.0.2/32"))
     val j = base.junk.mapKeys { it.key.lowercase() }
 
+    var section by remember { mutableIntStateOf(0) } // 0=Основное, 1=Заголовки, 2=Приманки
     var name by remember { mutableStateOf(base.name) }
     var endpoint by remember { mutableStateOf(base.endpoint) }
     var addresses by remember { mutableStateOf(base.addresses.joinToString(", ")) }
@@ -67,11 +87,8 @@ fun AwgEditorDialog(
             "i1" to i1, "i2" to i2, "i3" to i3,
         ).forEach { (k, v) -> if (v.isNotBlank()) junk[k] = v.trim() }
         // Сохраняем прочие неизвестные параметры AWG (например AWG 3/4).
-        j.forEach { (k, v) ->
-            if (k !in setOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "headerprotectionkey", "i1", "i2", "i3")) {
-                junk[k] = v
-            }
-        }
+        val known = setOf("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "headerprotectionkey", "i1", "i2", "i3")
+        j.forEach { (k, v) -> if (k !in known) junk[k] = v }
         return base.copy(
             name = name.trim(),
             endpoint = endpoint.trim(),
@@ -86,67 +103,124 @@ fun AwgEditorDialog(
 
     val issues = AwgValidator.validate(buildCandidate())
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Новый профиль AmneziaWG" else "Редактор AmneziaWG") },
-        text = {
-            Column(
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = ZenSheetShape,
+        containerColor = cs.surfaceContainer,
+        scrimColor = sem.scrim,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = sem.dragHandle) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.86f)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp),
+        ) {
+            Text(
+                text = if (initial == null) "Новый профиль AmneziaWG" else "Редактор AmneziaWG",
+                style = MaterialTheme.typography.headlineSmall,
+                color = cs.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(top = 12.dp, bottom = 10.dp),
             ) {
-                OutlinedTextField(name, { name = it }, label = { Text("Имя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(endpoint, { endpoint = it }, label = { Text("Endpoint (host:port)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(addresses, { addresses = it }, label = { Text("Address CIDR") }, singleLine = true, modifier = Modifier.weight(2f))
-                    OutlinedTextField(mtu, { mtu = it }, label = { Text("MTU") }, singleLine = true, modifier = Modifier.weight(1f))
+                listOf("Основное", "Заголовки", "Приманки").forEachIndexed { idx, lbl ->
+                    SegmentedButton(
+                        selected = section == idx,
+                        onClick = { section = idx },
+                        shape = SegmentedButtonDefaults.itemShape(idx, 3),
+                        label = { Text(lbl, maxLines = 1) },
+                    )
                 }
-                OutlinedTextField(privKey, { privKey = it }, label = { Text("PrivateKey (base64, 32 Б)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(pubKey, { pubKey = it }, label = { Text("Peer PublicKey (base64, 32 Б)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(jc, { jc = it }, label = { Text("Jc") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(jmin, { jmin = it }, label = { Text("Jmin") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(jmax, { jmax = it }, label = { Text("Jmax") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(s1, { s1 = it }, label = { Text("S1") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(s2, { s2 = it }, label = { Text("S2") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(s3, { s3 = it }, label = { Text("S3") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(s4, { s4 = it }, label = { Text("S4") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(h1, { h1 = it }, label = { Text("H1") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(h2, { h2 = it }, label = { Text("H2") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(h3, { h3 = it }, label = { Text("H3") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(h4, { h4 = it }, label = { Text("H4") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                OutlinedTextField(hpk, { hpk = it }, label = { Text("HeaderProtectionKey (AWG 3)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(
-                    onClick = {
-                        val b = AwgValidator.generateBaits(3)
-                        i1 = b["i1"].orEmpty()
-                        i2 = b["i2"].orEmpty()
-                        i3 = b["i3"].orEmpty()
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) { Text("Сгенерировать приманки I1–I3") }
-                OutlinedTextField(i1, { i1 = it }, label = { Text("I1") }, textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(i2, { i2 = it }, label = { Text("I2") }, textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(i3, { i3 = it }, label = { Text("I3") }, textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth())
-                if (issues.isNotEmpty()) {
-                    issues.take(5).forEach { iss ->
-                        Text("• ${iss.message}", style = MaterialTheme.typography.bodySmall, color = cs.error)
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when (section) {
+                    0 -> {
+                        ZenTextField(name, { name = it }, label = { Text("Имя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ZenTextField(endpoint, { endpoint = it }, label = { Text("Endpoint (host:port)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            ZenTextField(addresses, { addresses = it }, label = { Text("Address CIDR") }, singleLine = true, modifier = Modifier.weight(2f))
+                            ZenTextField(mtu, { mtu = it }, label = { Text("MTU") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        ZenTextField(privKey, { privKey = it }, label = { Text("PrivateKey (base64, 32 Б)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ZenTextField(pubKey, { pubKey = it }, label = { Text("Peer PublicKey (base64, 32 Б)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    1 -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            ZenTextField(jc, { jc = it }, label = { Text("Jc") }, singleLine = true, modifier = Modifier.weight(1f))
+                            ZenTextField(jmin, { jmin = it }, label = { Text("Jmin") }, singleLine = true, modifier = Modifier.weight(1f))
+                            ZenTextField(jmax, { jmax = it }, label = { Text("Jmax") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            ZenTextField(s1, { s1 = it }, label = { Text("S1") }, singleLine = true, modifier = Modifier.weight(1f))
+                            ZenTextField(s2, { s2 = it }, label = { Text("S2") }, singleLine = true, modifier = Modifier.weight(1f))
+                            ZenTextField(s3, { s3 = it }, label = { Text("S3") }, singleLine = true, modifier = Modifier.weight(1f))
+                            ZenTextField(s4, { s4 = it }, label = { Text("S4") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            ZenTextField(h1, { h1 = it }, label = { Text("H1") }, singleLine = true, modifier = Modifier.weight(1f))
+                            ZenTextField(h2, { h2 = it }, label = { Text("H2") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            ZenTextField(h3, { h3 = it }, label = { Text("H3") }, singleLine = true, modifier = Modifier.weight(1f))
+                            ZenTextField(h4, { h4 = it }, label = { Text("H4") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        ZenTextField(hpk, { hpk = it }, label = { Text("HeaderProtectionKey (AWG 3)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    else -> {
+                        FilledTonalButton(
+                            onClick = {
+                                val b = AwgValidator.generateBaits(3)
+                                i1 = b["i1"].orEmpty()
+                                i2 = b["i2"].orEmpty()
+                                i3 = b["i3"].orEmpty()
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text("Сгенерировать I1–I3") }
+                        val mono = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                        ZenTextField(i1, { i1 = it }, label = { Text("I1") }, textStyle = mono, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                        ZenTextField(i2, { i2 = it }, label = { Text("I2") }, textStyle = mono, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                        ZenTextField(i3, { i3 = it }, label = { Text("I3") }, textStyle = mono, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
-        confirmButton = {
-            Button(enabled = issues.isEmpty(), onClick = { onSave(buildCandidate()) }) { Text("Сохранить") }
-        },
-    )
+
+            if (issues.isNotEmpty()) {
+                Column(modifier = Modifier.padding(top = 8.dp)) {
+                    issues.take(3).forEach { iss ->
+                        Text(iss.message, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(onClick = onDismiss) { Text("Отмена") }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    enabled = issues.isEmpty(),
+                    onClick = { onSave(buildCandidate()) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Сохранить") }
+            }
+        }
+    }
 }

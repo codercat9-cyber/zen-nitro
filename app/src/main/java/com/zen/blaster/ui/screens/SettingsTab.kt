@@ -46,11 +46,8 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -101,6 +98,7 @@ import com.zen.blaster.ui.components.ZenCopyRow
 import com.zen.blaster.ui.components.ZenModeOption
 import com.zen.blaster.ui.components.ZenQuotaText
 import com.zen.blaster.ui.components.ZenSectionLabel
+import com.zen.blaster.ui.components.ZenTextField
 import com.zen.blaster.ui.components.ZenThemePicker
 import com.zen.blaster.ui.components.ZenToggleRow
 import com.zen.blaster.ui.setZenAmoled
@@ -192,8 +190,7 @@ fun SettingsTab(
                 Text("Перенести всё в ${Transfer.targetName}")
             }
             Text(
-                text = "Вторая версия Zen — отдельное приложение со своими данными. Перенос добавит ей ваши подписки " +
-                    "и профили Amnezia (что там уже есть — останется). Принять может только Zen с той же подписью.",
+                text = "Скопирует подписки и профили Amnezia в отдельное приложение с той же подписью.",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp),
@@ -203,13 +200,13 @@ fun SettingsTab(
         card(Icons.Outlined.Hub, "Выбор сервера", "ноды по подпискам, нажми — выбрать") {
             ServersInlineSection(bridge)
         }
-        card(Icons.Outlined.AddLink, "Редактор ноды и QR", "создать/править ноду, JSON, импорт QR из галереи") {
+        card(Icons.Outlined.AddLink, "Редактор ноды и QR", "форма, JSON и QR из галереи") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { bridge.editNode.value = null; bridge.showNodeEditor.value = true },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Новая нода / QR") }
-                OutlinedButton(
+                ) { Text("Новая нода") }
+                FilledTonalButton(
                     onClick = {
                         bridge.editNode.value = bridge.nodes.getOrNull(bridge.selected.intValue)
                         bridge.showNodeEditor.value = true
@@ -219,7 +216,7 @@ fun SettingsTab(
                 ) { Text("Править") }
             }
         }
-        card(Icons.AutoMirrored.Outlined.AltRoute, "Цепочки и AutoSelector", "мультихоп A → B и свой urltest") {
+        card(Icons.AutoMirrored.Outlined.AltRoute, "Цепочки и AutoSelector", "мультихоп и свой автовыбор") {
             FilledTonalButton(
                 onClick = { bridge.showChainsDlg.value = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -230,18 +227,20 @@ fun SettingsTab(
                 )
             }
         }
-        card(Icons.Outlined.Speed, "История трафика", "24ч / 7д / 30д / 90д · Proxy vs Direct") {
+
+        card(Icons.Outlined.CloudSync, "Подписки и конфиги", "добавить, обновить, убрать") {
+            SubscriptionsSection(bridge, onShowSnack)
+        }
+
+        ZenSectionLabel("Данные")
+        card(Icons.Outlined.Speed, "История трафика", "за день, неделю, месяц и квартал") {
             FilledTonalButton(
                 onClick = { bridge.showTraffic.value = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) { Text("Открыть график трафика") }
         }
-        card(Icons.Outlined.CloudSync, "Бэкап и WebDAV", "файл AES-256-GCM и облачная синхронизация") {
+        card(Icons.Outlined.CloudSync, "Бэкап и WebDAV", "шифрование AES-256-GCM и облако") {
             com.zen.blaster.ui.dialogs.BackupAndWebDavSection(bridge)
-        }
-
-        card(Icons.Outlined.CloudSync, "Подписки и конфиги", "добавить, обновить, убрать") {
-            SubscriptionsSection(bridge, onShowSnack)
         }
 
         ZenSectionLabel("Обход блокировок")
@@ -255,8 +254,7 @@ fun SettingsTab(
                 bridge.prefs.dpiEnabled = it
             }
             Text(
-                text = "Оба сразу = «Режим БОГА»: VPN-хендшейк прячется за щитом. " +
-                    "Конфликта нет — туннель один (его держит ядро), щит работает как локальный SOCKS.",
+                text = "Оба сразу — двойной режим: VPN работает поверх локального DPI-щита без конфликта.",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
@@ -294,11 +292,7 @@ fun SettingsTab(
                 bridge.prefs.armor = it
             }
             Text(
-                text = "Оператор ловит не VPN, а сам ФАКТ туннеля — и душит абонента. Броня прячет признаки:\n" +
-                    "• постоянный TLS-отпечаток устройства (по умолчанию edge — без постквантового ключа)\n" +
-                    "• случайный ритм keepalive и xudp прячут паттерны туннеля\n" +
-                    "• при выключенном IPv6 (по умолчанию) IPv6-запросы режутся сразу внутри туннеля\n" +
-                    "• фрагментация ClientHello — через Xray или DPI-щит",
+                text = "Постоянный TLS-отпечаток (edge по умолчанию), случайный keepalive, отсечение IPv6 при выключенной опции и фрагментация ClientHello.",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -351,8 +345,8 @@ fun SettingsTab(
         ZenSectionLabel("Соединение")
         card(
             Icons.Outlined.Tune,
-            "Соединение · VLESS / Reality",
-            "IPv6, Google через IPv6, mux, нарезка, QUIC, отпечаток, стек TUN",
+            "Тонкая настройка VLESS и Reality",
+            "IPv6, mux, нарезка, QUIC, отпечаток, стек TUN",
         ) {
             TuningSection(bridge)
         }
@@ -430,8 +424,7 @@ fun SettingsTab(
         }
 
         Text(
-            text = "Обход DPI: в режиме VPN его дают сами протоколы (Reality, Hysteria2+Salamander, Gecko), " +
-                "без VPN — DPI-щит Zen на SPARK (Режим работы → DPI-щит). Рут не нужен.",
+            text = "Обход DPI в режиме VPN дают протоколы, без VPN — DPI-щит Zen в разделе «Режим работы». Рут не нужен.",
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
@@ -444,7 +437,7 @@ fun SettingsTab(
 private fun EngineSection(bridge: ZenUiBridge) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
-    val engines = listOf(0 to "sing-box / Xray", 1 to "Amnezia (AWG)")
+    val engines = listOf(0 to "sing-box и Xray", 1 to "Amnezia (AWG)")
     SingleChoiceSegmentedButtonRow(
         modifier = Modifier
             .fillMaxWidth()
@@ -490,7 +483,7 @@ private fun EngineSection(bridge: ZenUiBridge) {
             color = cs.primary,
         )
         var text by remember { mutableStateOf("") }
-        OutlinedTextField(
+        ZenTextField(
             value = text,
             onValueChange = { text = it },
             placeholder = { Text("Вставьте .conf или ссылку vpn://…") },
@@ -526,11 +519,11 @@ private fun EngineSection(bridge: ZenUiBridge) {
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = { bridge.editAwg.value = null; bridge.showAwgEditor.value = true },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) { Text("Создать AWG") }
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = {
                     bridge.editAwg.value = bridge.awgProfiles.getOrNull(bridge.selectedAwg.intValue)
                     bridge.showAwgEditor.value = true
@@ -701,10 +694,10 @@ private fun SubscriptionsSection(
     }
 
     var input by remember { mutableStateOf("") }
-    OutlinedTextField(
+    ZenTextField(
         value = input,
         onValueChange = { input = it },
-        placeholder = { Text("https://… или vless:// hysteria2:// trojan:// ss:// tuic://") },
+        placeholder = { Text("https://… или vless:// hy2:// trojan:// ss:// tuic://") },
         maxLines = 4,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
@@ -731,7 +724,7 @@ private fun SubscriptionsSection(
             },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
         ) { Text("Добавить") }
-        OutlinedButton(
+        FilledTonalButton(
             onClick = {
                 val t = bridge.clipboardText().orEmpty()
                 if (t.isNotBlank()) input = t.trim() else bridge.log("⚠️ Буфер обмена пуст")
@@ -740,12 +733,12 @@ private fun SubscriptionsSection(
         ) { Text("Из буфера") }
     }
     Text(
-        text = "Поддерживаются подписки (http/https) и прямые конфиги (vless, vmess, hy2, trojan, ss, tuic, anytls, shadowtls, socks5, ssh). Можно вставить несколько строк.",
+        text = "Поддерживаются ссылки подписок и прямые конфиги. Можно вставить несколько строк.",
         style = MaterialTheme.typography.bodySmall,
         color = cs.onSurfaceVariant,
         modifier = Modifier.padding(top = 6.dp),
     )
-    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+    Spacer(Modifier.height(10.dp))
     val appCtx = LocalContext.current.applicationContext
     var autoHours by remember(pt) { mutableIntStateOf(bridge.prefs.subAutoUpdateHours) }
     var respectSrv by remember(pt) { mutableStateOf(bridge.prefs.subRespectServerInterval) }
@@ -779,7 +772,7 @@ private fun ManualLinksSection(bridge: ZenUiBridge) {
     var link by remember { mutableStateOf("") }
     val mine = remember(pt) { bridge.prefs.manualLinks() }
 
-    OutlinedTextField(
+    ZenTextField(
         value = link,
         onValueChange = { link = it },
         placeholder = { Text("vless://…  hysteria2://…  ss://…") },
@@ -883,7 +876,7 @@ private fun HysteriaBoostSection(bridge: ZenUiBridge) {
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
+            ZenTextField(
                 value = hDown,
                 onValueChange = {
                     hDown = it.filter { c -> c.isDigit() }.take(5)
@@ -894,7 +887,7 @@ private fun HysteriaBoostSection(bridge: ZenUiBridge) {
                 textStyle = MaterialTheme.typography.bodyMedium.tabular(),
                 modifier = Modifier.weight(1f),
             )
-            OutlinedTextField(
+            ZenTextField(
                 value = hUp,
                 onValueChange = {
                     hUp = it.filter { c -> c.isDigit() }.take(5)
@@ -908,8 +901,7 @@ private fun HysteriaBoostSection(bridge: ZenUiBridge) {
         }
     }
     Text(
-        text = "Без заданных скоростей Hysteria2 работает на BBR: при потере пакетов сбавляет темп. " +
-            "Заданные значения включают режим Brutal. Ставьте примерно реальную скорость канала или чуть ниже.",
+        text = "Без значений — BBR. Заданные скорости включают Brutal (укажите реальный канал или чуть ниже).",
         style = MaterialTheme.typography.bodySmall,
         color = cs.onSurfaceVariant,
         modifier = Modifier.padding(top = 8.dp),
@@ -929,7 +921,7 @@ private fun EmergencyServersSection(bridge: ZenUiBridge) {
         style = MaterialTheme.typography.bodySmall,
         color = cs.onSurfaceVariant,
     )
-    OutlinedTextField(
+    ZenTextField(
         value = wlLink,
         onValueChange = { wlLink = it },
         placeholder = { Text("Ссылка ноды или подписки для аварий") },
@@ -1015,7 +1007,7 @@ private fun WhitelistDomainSection(bridge: ZenUiBridge) {
         bridge.prefs.whitelistMode = it
     }
     if (wl) {
-        OutlinedTextField(
+        ZenTextField(
             value = wlDomain,
             onValueChange = {
                 wlDomain = it
@@ -1072,7 +1064,7 @@ private fun TunnelModeSection(bridge: ZenUiBridge) {
         }
     }
     if (mode != "tun") {
-        HorizontalDivider(color = cs.outlineVariant, modifier = Modifier.padding(vertical = 10.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = "Локальный прокси (SOCKS5 и HTTP)",
             style = MaterialTheme.typography.titleSmall,
@@ -1227,7 +1219,7 @@ private fun DnsResolverSection(bridge: ZenUiBridge) {
         },
     )
     if (dnsSel == DnsChoice.CUSTOM) {
-        OutlinedTextField(
+        ZenTextField(
             value = dnsOwn,
             onValueChange = {
                 dnsOwn = it
@@ -1350,9 +1342,9 @@ private fun SecurityRoutingSection(bridge: ZenUiBridge) {
     val scope = rememberCoroutineScope()
     var stunText by remember { mutableStateOf("") }
     var stunBusy by remember { mutableStateOf(false) }
-    OutlinedButton(
+    FilledTonalButton(
         onClick = {
-            if (stunBusy) return@OutlinedButton
+            if (stunBusy) return@FilledTonalButton
             stunBusy = true
             stunText = "Проверяю STUN…"
             scope.launch {
@@ -1362,7 +1354,7 @@ private fun SecurityRoutingSection(bridge: ZenUiBridge) {
             }
         },
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 48.dp),
-    ) { Text(if (stunBusy) "STUN: проверка…" else "Проверить STUN / NAT") }
+    ) { Text(if (stunBusy) "STUN: проверка…" else "Проверить NAT (STUN)") }
     if (stunText.isNotEmpty()) {
         Text(
             text = stunText,
@@ -1404,7 +1396,7 @@ private fun KillSwitchSection(bridge: ZenUiBridge) {
         color = cs.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 4.dp),
     )
-    OutlinedButton(
+    FilledTonalButton(
         onClick = { bridge.openVpnSettings() },
         modifier = Modifier
             .fillMaxWidth()
@@ -1412,13 +1404,13 @@ private fun KillSwitchSection(bridge: ZenUiBridge) {
             .heightIn(min = 48.dp),
     ) { Text("Открыть системные настройки VPN") }
     ZenToggleRow("Авто-реконнект при обрыве", bridge.prefs.autoReconnect) { bridge.prefs.autoReconnect = it }
-    ZenToggleRow("Сам переходить на другую ноду, если выбранная не встаёт", bridge.prefs.autoSwitchNode) {
+    ZenToggleRow("Автосмена ноды при сбое", bridge.prefs.autoSwitchNode) {
         bridge.prefs.autoSwitchNode = it
     }
-    ZenToggleRow("Держать телефон бодрствующим, пока работает туннель (Xiaomi/HyperOS)", bridge.prefs.holdAwake) {
+    ZenToggleRow("Не усыплять телефон в туннеле", bridge.prefs.holdAwake) {
         bridge.prefs.holdAwake = it
     }
-    ZenToggleRow("Запускать туннель после перезагрузки устройства", bridge.prefs.startOnBoot) {
+    ZenToggleRow("Запускать после перезагрузки", bridge.prefs.startOnBoot) {
         bridge.prefs.startOnBoot = it
     }
 }
@@ -1440,7 +1432,7 @@ private fun RoutingSection(bridge: ZenUiBridge) {
     fun ListBox(title: String, hint: String, initial: String, save: (String) -> Unit) {
         var t by remember { mutableStateOf(initial) }
         val n = t.lines().count { it.substringBefore('#').isNotBlank() }
-        OutlinedTextField(
+        ZenTextField(
             value = t,
             onValueChange = { t = it; save(it) },
             label = { Text(title) },
@@ -1454,7 +1446,6 @@ private fun RoutingSection(bridge: ZenUiBridge) {
             minLines = 2,
             maxLines = 6,
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         )
     }
@@ -1463,10 +1454,10 @@ private fun RoutingSection(bridge: ZenUiBridge) {
     ListBox("Только через туннель", "chatgpt.com\nclaude.ai\ngemini.google.com", bridge.prefs.routeProxy) { bridge.prefs.routeProxy = it }
     ListBox("Напрямую (мимо туннеля)", "sberbank.ru\n192.168.0.0/16", bridge.prefs.routeDirect) { bridge.prefs.routeDirect = it }
 
-    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+    Spacer(Modifier.height(10.dp))
     var testInput by remember { mutableStateOf("") }
     var testVerdict by remember { mutableStateOf("") }
-    OutlinedTextField(
+    ZenTextField(
         value = testInput,
         onValueChange = { testInput = it },
         label = { Text("Тестер правил (домен или IP)") },
@@ -1480,7 +1471,7 @@ private fun RoutingSection(bridge: ZenUiBridge) {
             if (q.isEmpty()) return@FilledTonalButton
             val rules = com.zen.blaster.core.RouteRules.loadOrMigrate(bridge.prefs)
             val v = com.zen.blaster.core.RuleTester.evaluate(com.zen.blaster.core.RuleTester.Query(q), rules)
-            testVerdict = "${v.reason} → outbound: ${v.outbound}, DNS: ${v.dnsServer}"
+            testVerdict = "${v.reason}: выход ${v.outbound}, DNS ${v.dnsServer}"
         },
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = 48.dp),
     ) { Text("Проверить правило") }
@@ -1556,7 +1547,7 @@ private fun TuningSection(bridge: ZenUiBridge) {
         bridge.dnsModeState.value,
     ) { bridge.setDnsMode(it) }
     ZenChoiceRow(
-        "Маршрут ИИ / Gemini",
+        "Маршрут для ИИ",
         listOf("auto" to "Авто", "current" to "Текущий сервер", "direct" to "Напрямую", "fakeip" to "Fake-IP"),
         bridge.aiRouteState.value,
     ) { bridge.setAiRoute(it) }
@@ -1569,7 +1560,7 @@ private fun TuningSection(bridge: ZenUiBridge) {
         bridge.prefs.turbo,
     ) { bridge.prefs.turbo = it }
     if (bridge.isXiaomiFamily()) {
-        OutlinedButton(
+        FilledTonalButton(
             onClick = { bridge.openAutoStartSettings() },
             modifier = Modifier
                 .fillMaxWidth()
@@ -1640,7 +1631,7 @@ private fun UpdatesSection(bridge: ZenUiBridge) {
         val u = bridge.prefs.updateUrl
         if (updUrl != u) updUrl = u
     }
-    OutlinedTextField(
+    ZenTextField(
         value = updUrl,
         onValueChange = {
             updUrl = it
@@ -1774,7 +1765,7 @@ private fun CoresSection(bridge: ZenUiBridge) {
     key(tick) {
         for ((slot, name) in listOf(CoreModules.XRAY to "Xray", CoreModules.AWG to "Amnezia", CoreModules.AWG_LEGACY to "Amnezia 1.x")) {
             val a = CoreModules.active(ctx, slot) ?: continue
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = {
                     CoreModules.revert(ctx, slot, "вернули вручную")
                     bridge.log("↩️ $name: модуль ${a.version} снят — дальше встроенное ядро")
@@ -1794,13 +1785,13 @@ private fun CoresSection(bridge: ZenUiBridge) {
         val s = bridge.prefs.coresSource
         if (src != s) src = s
     }
-    OutlinedTextField(
+    ZenTextField(
         value = src,
         onValueChange = {
             src = it
             bridge.prefs.coresSource = it
         },
-        placeholder = { Text("второй источник, напр. https://github.com/…/releases/latest/download/") },
+        placeholder = { Text("второй источник обновлений (URL)") },
         maxLines = 2,
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )

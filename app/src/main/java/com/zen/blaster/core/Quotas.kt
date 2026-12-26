@@ -60,16 +60,16 @@ object Quotas {
                else "%.2f".format(g).replace('.', ',')
     }
 
-    // Маленькие цифры: «💾 37,6 из 50 ГБ · 📅 ещё 34 дн.». Пусто — нечего показать.
+    // Маленькие цифры: «37,6 из 50 ГБ · ещё 34 дн.». Пусто — нечего показать.
     fun text(q: Quota): String {
         val out = mutableListOf<String>()
-        if (q.total > 0) out += "💾 ${gb(q.left)} из ${gb(q.total)} ГБ"
-        else if (q.used > 0) out += "💾 потрачено ${gb(q.used)} ГБ · без предела"
+        if (q.total > 0) out += "${gb(q.left)} из ${gb(q.total)} ГБ"
+        else if (q.used > 0) out += "потрачено ${gb(q.used)} ГБ · без предела"
         val d = q.daysLeft()
         if (q.expire > 0) out += when {
-            d < 0 -> "📅 срок истёк"
-            d == 0 -> "📅 кончается сегодня"
-            else -> "📅 ещё $d дн. (до " + java.text.SimpleDateFormat("dd.MM", java.util.Locale.US)
+            d < 0 -> "срок истёк"
+            d == 0 -> "кончается сегодня"
+            else -> "ещё $d дн. (до " + java.text.SimpleDateFormat("dd.MM", java.util.Locale.US)
                 .format(java.util.Date(q.expire * 1000)) + ")"
         }
         return out.joinToString(" · ")

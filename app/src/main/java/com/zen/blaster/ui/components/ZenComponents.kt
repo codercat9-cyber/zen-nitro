@@ -51,6 +51,8 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +70,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -559,7 +562,55 @@ fun ZenThemePicker(
     }
 }
 
-/** Тональный бейдж пользовательской метки ноды (AI / Видео / Игры). Пол шрифта >= 11.sp. */
+/** Тональное поле ввода M3 без проволочной рамки со всех 4 сторон, но с чёткой границей фокуса. */
+@Composable
+fun ZenTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: (@Composable () -> Unit)? = null,
+    placeholder: (@Composable () -> Unit)? = null,
+    supportingText: (@Composable () -> Unit)? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
+    readOnly: Boolean = false,
+    enabled: Boolean = true,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+) {
+    val cs = MaterialTheme.colorScheme
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        enabled = enabled,
+        readOnly = readOnly,
+        textStyle = textStyle,
+        label = label,
+        placeholder = placeholder,
+        supportingText = supportingText,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        visualTransformation = visualTransformation,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        shape = MaterialTheme.shapes.medium,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = cs.surfaceContainerHighest,
+            unfocusedContainerColor = cs.surfaceContainerHigh,
+            disabledContainerColor = cs.surfaceContainer,
+            focusedIndicatorColor = cs.primary,
+            unfocusedIndicatorColor = cs.outlineVariant,
+            disabledIndicatorColor = Color.Transparent,
+        ),
+    )
+}
+
+/** Тональный бейдж пользовательской метки ноды (AI / Видео / Игры). Пол шрифта >= 12.sp. */
 @Composable
 fun ZenLabelChip(label: String, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme

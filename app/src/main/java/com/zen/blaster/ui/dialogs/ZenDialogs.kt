@@ -15,7 +15,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -50,6 +49,7 @@ import com.zen.blaster.core.NetInfo
 import com.zen.blaster.core.Prefs
 import com.zen.blaster.ui.components.ZenLabelChip
 import com.zen.blaster.ui.components.ZenModeOption
+import com.zen.blaster.ui.components.ZenTextField
 import com.zen.blaster.ui.state.ZenUiBridge
 import com.zen.blaster.ui.state.ZenUiConstants
 import com.zen.blaster.ui.theme.LocalZenSemanticColors
@@ -80,7 +80,7 @@ fun LeaksDialog(bridge: ZenUiBridge) {
             out += "Напрямую (без VPN)" to (direct?.let { "${it.short()} · ${it.ip}" } ?: "не ответил")
             if (viaTun != null && direct != null) {
                 out += "Итог" to (if (viaTun.ip == direct.ip) {
-                    "УТЕЧКА: адрес одинаковый, трафик идёт мимо туннеля"
+                    "Утечка: адреса совпадают, трафик идёт мимо туннеля"
                 } else {
                     "Адреса разные — трафик идёт через туннель"
                 })
@@ -121,7 +121,7 @@ fun LeaksDialog(bridge: ZenUiBridge) {
                         text = v,
                         style = MaterialTheme.typography.bodyMedium.tabular(),
                         color = when {
-                            v.startsWith("УТЕЧКА") -> sem.danger
+                            v.startsWith("Утечка") -> sem.danger
                             v.startsWith("Адреса разные") -> sem.ok
                             else -> cs.onSurface
                         },
@@ -130,9 +130,7 @@ fun LeaksDialog(bridge: ZenUiBridge) {
                 if (!busy) {
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "Часовой пояс, язык и SIM видит любой сайт напрямую из системы — " +
-                            "им ваш адрес не нужен. Ни один VPN этого не скрывает: " +
-                            "«Москва» на сайтах чаще всего именно отсюда, а не из утечки.",
+                        text = "Пояс, язык и SIM видны сайтам напрямую из системы — VPN их не скрывает.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -162,8 +160,7 @@ fun JournalDialog(bridge: ZenUiBridge) {
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "Приложение записывает каждую попытку подключения: сеть и оператора, " +
-                        "ноду, ядро, режимы и исход. Запись переживает закрытие приложения.",
+                    text = "Хранит попытки подключения, сеть и исход между перезапусками.",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
@@ -181,7 +178,7 @@ fun JournalDialog(bridge: ZenUiBridge) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                ZenTextField(
                     value = bridge.markNote.value,
                     onValueChange = { bridge.markNote.value = it.take(120) },
                     label = { Text("Что случилось (необязательно)") },
@@ -264,8 +261,7 @@ fun ModesDialog(bridge: ZenUiBridge) {
                     }
                 }
                 Text(
-                    text = "Авто: XHTTP и kcp — через Xray, остальное — sing-box. " +
-                        "Ручной — если нода встаёт лишь в одном ядре (откат на второе выключен).",
+                    text = "Авто: XHTTP и kcp идут через Xray, остальное через sing-box.",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
@@ -361,7 +357,7 @@ fun LabelDialog(name: String, bridge: ZenUiBridge) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
+                ZenTextField(
                     value = text,
                     onValueChange = { text = it.take(24) },
                     singleLine = true,
@@ -390,9 +386,7 @@ fun BatteryDialog(bridge: ZenUiBridge) {
         title = { Text("Разрешите работу в фоне", style = MaterialTheme.typography.headlineSmall) },
         text = {
             Text(
-                text = "Android сейчас может усыплять Zen ради экономии батареи — и туннель " +
-                    "замирает в кармане, а потом рвётся. Особенно на Xiaomi/HyperOS. " +
-                    "Разрешите Zen работать без ограничений — соединение будет держаться.",
+                text = "Система может усыплять Zen в фоне — разрешите работу без ограничений.",
                 style = MaterialTheme.typography.bodyMedium,
             )
         },
@@ -500,7 +494,7 @@ fun TitleDialog(bridge: ZenUiBridge) {
                     onValueChangeFinished = { bridge.prefs.titleSize = bridge.titleSize.intValue },
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                ZenTextField(
                     value = bridge.titleText.value,
                     onValueChange = {
                         val s = it.replace("\n", " ").take(24)

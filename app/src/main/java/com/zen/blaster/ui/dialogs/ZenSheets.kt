@@ -35,12 +35,10 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -77,6 +75,7 @@ import com.zen.blaster.core.Subscriptions
 import com.zen.blaster.model.Node
 import com.zen.blaster.ui.components.ZenLabelChip
 import com.zen.blaster.ui.components.ZenQuotaText
+import com.zen.blaster.ui.components.ZenTextField
 import com.zen.blaster.ui.state.ZenUiBridge
 import com.zen.blaster.ui.state.ZenUiConstants
 import com.zen.blaster.ui.theme.LocalZenSemanticColors
@@ -390,7 +389,7 @@ fun ServerPickerSheet(
                                                 !ok -> "${n.badge()} · не поддерживается ядром"
                                                 n.whitelistNative() -> "маскируется под ${n.sni.ifEmpty { n.host }}"
                                                 n.wl && n.frontable() -> "${n.badge()} · прикрытие возможно"
-                                                n.wl -> "${n.badge()} · ПРИКРЫТИЕ НЕВОЗМОЖНО"
+                                                n.wl -> "${n.badge()} · без прикрытия"
                                                 n.ping < 0 && n.lastOkAt > 0L ->
                                                     "${n.badge()} · работала ${bridge.goneDate(n.lastOkAt)}"
                                                 n.ping < 0 && n.silentTries >= Node.SILENT_LIMIT ->
@@ -445,7 +444,6 @@ fun ServerPickerSheet(
                                     }
                                 }
                             }
-                            HorizontalDivider(color = cs.outlineVariant, thickness = 0.5.dp)
                         }
                     }
                 }
@@ -567,7 +565,6 @@ private fun ColumnScope.AwgPickerBody(bridge: ZenUiBridge) {
                     Text("Удалить", color = sem.warn)
                 }
             }
-            HorizontalDivider(color = cs.outlineVariant, thickness = 0.5.dp)
         }
     }
 }
@@ -648,13 +645,12 @@ fun AppPickerSheet(bridge: ZenUiBridge) {
                     Text("Снять все", color = cs.onSurfaceVariant)
                 }
             }
-            OutlinedTextField(
+            ZenTextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text("Поиск приложения") },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 singleLine = true,
-                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 4.dp),

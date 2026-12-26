@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -104,10 +105,10 @@ fun HomeTab(
     val isAwg = bridge.engine.intValue == 1
     val title = if (isAwg) awg?.name ?: "Импортируйте конфиг" else n?.name ?: "Выберите сервер"
     val subtitle = if (isAwg) {
-        awg?.let { "${it.badge()} | ${it.host}" } ?: "нет профилей"
+        awg?.let { "${it.badge()} · ${it.host}" } ?: "нет профилей"
     } else {
         n?.let {
-            "${it.badge()} | " + (Resolver.lastKnown(it.addr)?.let { ip -> "$ip · " } ?: "") + it.addr
+            "${it.badge()} · " + (Resolver.lastKnown(it.addr)?.let { ip -> "$ip · " } ?: "") + it.addr
         } ?: "нет данных"
     }
 
@@ -316,6 +317,11 @@ private fun SplitRuRow(bridge: ZenUiBridge) {
         FilterChip(
             selected = on,
             onClick = { bridge.toggleSplitRu(!on) },
+            border = null,
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            ),
             leadingIcon = {
                 Icon(
                     imageVector = if (on) Icons.Outlined.Check else Icons.Outlined.Public,
@@ -335,6 +341,10 @@ private fun SplitRuRow(bridge: ZenUiBridge) {
             Spacer(Modifier.width(8.dp))
             AssistChip(
                 onClick = { bridge.showAppPicker.value = true },
+                border = null,
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ),
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Apps,

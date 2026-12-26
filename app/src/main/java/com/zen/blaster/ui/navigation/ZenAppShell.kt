@@ -375,7 +375,7 @@ private fun ZenTopBar(
                     fontSize = titleSizeSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    letterSpacing = if (titleFont == 0 || titleFont == 1) (-0.5).sp else 0.sp,
+                    letterSpacing = 0.sp,
                 )
             }
         },

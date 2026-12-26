@@ -7,31 +7,43 @@ import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,8 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.zen.blaster.core.QrTools
@@ -49,6 +65,9 @@ import com.zen.blaster.core.ShareLink
 import com.zen.blaster.core.SingBoxConfigParser
 import com.zen.blaster.core.Subscriptions
 import com.zen.blaster.model.Node
+import com.zen.blaster.ui.components.ZenTextField
+import com.zen.blaster.ui.theme.LocalZenSemanticColors
+import com.zen.blaster.ui.theme.ZenSheetShape
 import org.json.JSONObject
 
 private val NODE_TYPES = listOf(
@@ -66,9 +85,16 @@ fun NodeEditorDialog(
 ) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val sem = LocalZenSemanticColors.current
     val base = initial ?: Node("VLESS", "Новая нода", "", 443)
 
-    var tab by remember { mutableIntStateOf(0) } // 0=Form, 1=JSON
+    var tab by remember { mutableIntStateOf(0) } // 0=Форма, 1=JSON
+    var advancedOpen by remember {
+        mutableStateOf(
+            base.sni.isNotEmpty() || base.pbk.isNotEmpty() || base.echConfig.isNotEmpty() ||
+                base.echQueryServer.isNotEmpty() || base.path.isNotEmpty() || base.host.isNotEmpty(),
+        )
+    }
     var type by remember { mutableStateOf(base.type) }
     var typeExpanded by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(base.name) }
@@ -148,7 +174,7 @@ fun NodeEditorDialog(
             } else {
                 val parsed = Subscriptions.parseLine(text.trim())
                 if (parsed == null) {
-                    error = "QR распознан, но формат ссылки не поддержан"
+                    error = "Формат ссылки из QR не поддержан"
                 } else {
                     type = parsed.type
                     name = parsed.name
@@ -197,53 +223,78 @@ fun NodeEditorDialog(
         )
     }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Новая нода" else "Редактор ноды") },
-        text = {
-            Column(
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = ZenSheetShape,
+        containerColor = cs.surfaceContainer,
+        scrimColor = sem.scrim,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = sem.dragHandle) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.88f)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp),
+        ) {
+            Text(
+                text = if (initial == null) "Новая нода" else "Редактор ноды",
+                style = MaterialTheme.typography.headlineSmall,
+                color = cs.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(top = 12.dp, bottom = 8.dp),
             ) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = tab == 0,
-                        onClick = { tab = 0; error = "" },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    ) { Text("Форма") }
-                    SegmentedButton(
-                        selected = tab == 1,
-                        onClick = {
-                            buildNodeFromForm()?.let { rawJson = runCatching { ShareLink.toSingBoxJson(it) }.getOrDefault(rawJson) }
-                            tab = 1
-                            error = ""
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    ) { Text("JSON") }
-                }
+                SegmentedButton(
+                    selected = tab == 0,
+                    onClick = { tab = 0; error = "" },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Форма") }
+                SegmentedButton(
+                    selected = tab == 1,
+                    onClick = {
+                        buildNodeFromForm()?.let { rawJson = runCatching { ShareLink.toSingBoxJson(it) }.getOrDefault(rawJson) }
+                        tab = 1
+                        error = ""
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("JSON") }
+            }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text("QR из галереи") }
-                    OutlinedButton(
-                        onClick = {
-                            val n = buildNodeFromForm() ?: return@OutlinedButton
-                            val uri = ShareLink.toUri(n)
-                            qrBitmap = QrTools.encodeBitmap(uri, 512)
-                            if (qrBitmap == null) error = "Не удалось собрать QR"
-                        },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text("Показать QR") }
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("QR из галереи", maxLines = 1) }
+                FilledTonalButton(
+                    onClick = {
+                        val n = buildNodeFromForm() ?: return@FilledTonalButton
+                        val uri = ShareLink.toUri(n)
+                        qrBitmap = QrTools.encodeBitmap(uri, 512)
+                        if (qrBitmap == null) error = "Не удалось собрать QR"
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("Показать QR", maxLines = 1) }
+            }
 
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (tab == 0) {
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
+                        ZenTextField(
                             value = type,
                             onValueChange = {},
                             readOnly = true,
@@ -257,50 +308,85 @@ fun NodeEditorDialog(
                             }
                         }
                     }
-                    OutlinedTextField(name, { name = it }, label = { Text("Имя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    ZenTextField(name, { name = it }, label = { Text("Имя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(addr, { addr = it }, label = { Text("Адрес") }, singleLine = true, modifier = Modifier.weight(2f))
-                        OutlinedTextField(port, { port = it }, label = { Text("Порт") }, singleLine = true, modifier = Modifier.weight(1f))
+                        ZenTextField(addr, { addr = it }, label = { Text("Адрес") }, singleLine = true, modifier = Modifier.weight(2f))
+                        ZenTextField(port, { port = it }, label = { Text("Порт") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
                     if (type in setOf("SOCKS", "HTTP", "SSH", "Naive")) {
-                        OutlinedTextField(username, { username = it }, label = { Text("Логин") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ZenTextField(username, { username = it }, label = { Text("Логин") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
-                    OutlinedTextField(
-                        authField,
-                        { authField = it },
-                        label = { Text(if (type in setOf("VLESS", "VMess")) "UUID" else "Пароль / Auth") },
+                    ZenTextField(
+                        value = authField,
+                        onValueChange = { authField = it },
+                        label = { Text(if (type in setOf("VLESS", "VMess", "TUIC")) "UUID" else "Пароль") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (type == "Shadowsocks") {
-                        OutlinedTextField(method, { method = it }, label = { Text("Метод (cipher)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ZenTextField(method, { method = it }, label = { Text("Метод шифрования") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
-                    OutlinedTextField(sni, { sni = it }, label = { Text("SNI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(fp, { fp = it }, label = { Text("uTLS fingerprint") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (type in setOf("VLESS", "AnyTLS")) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedTextField(pbk, { pbk = it }, label = { Text("Reality PBK") }, singleLine = true, modifier = Modifier.weight(2f))
-                            OutlinedTextField(sid, { sid = it }, label = { Text("SID") }, singleLine = true, modifier = Modifier.weight(1f))
+
+                    // Редко используемые поля TLS, транспорта и ECH свёрнуты по умолчанию.
+                    Surface(
+                        color = cs.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable(role = Role.Button) { advancedOpen = !advancedOpen },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Расширенные параметры",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = cs.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = if (advancedOpen) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant,
+                            )
                         }
                     }
-                    if (type == "VLESS") {
-                        OutlinedTextField(flow, { flow = it }, label = { Text("Flow") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    AnimatedVisibility(visible = advancedOpen) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ZenTextField(sni, { sni = it }, label = { Text("SNI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            ZenTextField(fp, { fp = it }, label = { Text("Отпечаток uTLS") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            if (type in setOf("VLESS", "AnyTLS")) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    ZenTextField(pbk, { pbk = it }, label = { Text("Reality PBK") }, singleLine = true, modifier = Modifier.weight(2f))
+                                    ZenTextField(sid, { sid = it }, label = { Text("SID") }, singleLine = true, modifier = Modifier.weight(1f))
+                                }
+                            }
+                            if (type == "VLESS") {
+                                ZenTextField(flow, { flow = it }, label = { Text("Flow") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                ZenTextField(transport, { transport = it }, label = { Text("Транспорт") }, singleLine = true, modifier = Modifier.weight(1f))
+                                ZenTextField(path, { path = it }, label = { Text("Path") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            ZenTextField(host, { host = it }, label = { Text("Host header") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            ZenTextField(echQuery, { echQuery = it }, label = { Text("ECH query_server_name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            ZenTextField(echConfig, { echConfig = it }, label = { Text("ECH config (PEM или base64)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(transport, { transport = it }, label = { Text("Транспорт") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(path, { path = it }, label = { Text("Path") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(host, { host = it }, label = { Text("Host header") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(echQuery, { echQuery = it }, label = { Text("ECH query_server_name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(echConfig, { echConfig = it }, label = { Text("ECH config (PEM / base64)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
                 } else {
-                    OutlinedTextField(
+                    ZenTextField(
                         value = rawJson,
                         onValueChange = { rawJson = it },
                         label = { Text("sing-box JSON") },
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        minLines = 8,
-                        maxLines = 16,
+                        minLines = 10,
+                        maxLines = 20,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -309,35 +395,42 @@ fun NodeEditorDialog(
                     Text(error, style = MaterialTheme.typography.bodySmall, color = cs.error)
                 }
             }
-        },
-        dismissButton = {
-            Row {
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 TextButton(onClick = {
                     val n = buildNodeFromForm() ?: return@TextButton
                     onShare(ShareLink.toUri(n))
                 }) { Text("Ссылка") }
                 TextButton(onClick = onDismiss) { Text("Отмена") }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val out = if (tab == 1) {
-                    runCatching {
-                        val obj = JSONObject(rawJson.trim())
-                        if (obj.optJSONObject("route")?.optString("final") == "direct") {
-                            error = "Внимание: route.final = direct ведёт трафик мимо туннеля"
-                            return@Button
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = {
+                        val out = if (tab == 1) {
+                            runCatching {
+                                val obj = JSONObject(rawJson.trim())
+                                if (obj.optJSONObject("route")?.optString("final") == "direct") {
+                                    error = "route.final = direct направляет трафик мимо туннеля"
+                                    return@Button
+                                }
+                                SingBoxConfigParser.parse(rawJson.trim()).firstOrNull()
+                            }.getOrNull() ?: run {
+                                error = "Не удалось разобрать sing-box JSON в ноду"
+                                return@Button
+                            }
+                        } else {
+                            buildNodeFromForm() ?: return@Button
                         }
-                        SingBoxConfigParser.parse(rawJson.trim()).firstOrNull()
-                    }.getOrNull() ?: run {
-                        error = "Не удалось разобрать sing-box JSON в ноду"
-                        return@Button
-                    }
-                } else {
-                    buildNodeFromForm() ?: return@Button
-                }
-                onSave(out)
-            }) { Text("Сохранить") }
-        },
-    )
+                        onSave(out)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Сохранить") }
+            }
+        }
+    }
 }

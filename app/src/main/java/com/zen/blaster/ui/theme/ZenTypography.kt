@@ -26,7 +26,7 @@ fun zenTitleFont(i: Int): FontFamily =
 
 private val ZEN_THE_DEFAULT_FONT = ZEN_TITLE_FONTS[0]
 
-// Полная 15-ролевая шкала Material 3 (абсолютный пол — 11.sp labelSmall).
+// Полная 15-ролевая шкала Material 3 (пол шрифта поднят до 12.sp для читаемости при системном масштабе < 1.0).
 val ZenTypography = Typography(
     displayLarge = TextStyle(fontSize = 57.sp, lineHeight = 64.sp, letterSpacing = (-0.25).sp, fontWeight = FontWeight.Normal),
     displayMedium = TextStyle(fontSize = 45.sp, lineHeight = 52.sp, fontWeight = FontWeight.Normal),
@@ -42,7 +42,7 @@ val ZenTypography = Typography(
     bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.4.sp, fontWeight = FontWeight.Normal),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp, fontWeight = FontWeight.Medium),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.5.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.5.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.4.sp, fontWeight = FontWeight.Medium),
 )
 
 /** Стиль для динамических чисел (скорость, пинг, квоты, счётчики) без джиттера ширины. */

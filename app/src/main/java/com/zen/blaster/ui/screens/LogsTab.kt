@@ -44,7 +44,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -65,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.zen.blaster.ui.components.ZenTextField
 import com.zen.blaster.ui.components.ZenToolAction
 import com.zen.blaster.ui.state.ZenUiBridge
 import com.zen.blaster.ui.state.ZenUiConstants
@@ -162,13 +162,12 @@ private fun JournalPane(
             )
         }
         Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
+        ZenTextField(
             value = bridge.logQuery.value,
             onValueChange = { bridge.logQuery.value = it },
             placeholder = { Text("Текст, IP или домен") },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
             singleLine = true,
-            shape = MaterialTheme.shapes.medium,
             textStyle = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.fillMaxWidth(),
         )
